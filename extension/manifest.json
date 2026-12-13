@@ -1,0 +1,30 @@
+{
+  "manifest_version": 3,
+  "name": "USAPI — Session & API Auto-Recorder",
+  "version": "0.1.0",
+  "description": "Capture active browser sessions, backend XHR/Fetch APIs, and semantic DOM maps in 1 click for USAPI.",
+  "permissions": [
+    "activeTab",
+    "cookies",
+    "scripting",
+    "storage",
+    "webRequest"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_popup": "popup/popup.html",
+    "default_title": "USAPI Recorder"
+  },
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}

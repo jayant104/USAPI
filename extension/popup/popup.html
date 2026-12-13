@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>USAPI Recorder</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div class="brand">USAPI</div>
+      <span id="site-domain" class="badge">Loading...</span>
+    </header>
+
+    <section class="card">
+      <label for="server-url">USAPI Server URL</label>
+      <input id="server-url" type="text" placeholder="http://localhost:8000" />
+      <label for="api-key">API Key</label>
+      <input id="api-key" type="password" placeholder="usapi_live_..." />
+    </section>
+
+    <section class="card stats">
+      <div>
+        <div class="stat-label">Captured APIs</div>
+        <div id="api-count" class="stat-value">0</div>
+      </div>
+      <div>
+        <div class="stat-label">Recorder</div>
+        <div id="rec-status" class="stat-value idle">Idle</div>
+      </div>
+    </section>
+
+    <div class="actions">
+      <button id="toggle-rec" class="btn secondary">Start Recording APIs</button>
+      <button id="push-usapi" class="btn primary">Generate USAPI (1-Click)</button>
+      <button id="download-json" class="btn ghost">Download Blueprint JSON</button>
+    </div>
+
+    <div id="output" class="output hidden"></div>
+  </div>
+  <script src="popup.js"></script>
+</body>
+</html>
