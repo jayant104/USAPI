@@ -1,0 +1,23 @@
+# USAPI — AI Agent Quick Reference
+
+> Universal Session-to-API Platform: fast HTTP replay (`curl_cffi`), semantic DOM maps, live CDP verification, and MCP tools.
+
+## Base URL
+http://localhost:8000
+
+## Authentication
+Header: `Authorization: Bearer usapi_live_...` (or `X-API-Key: usapi_live_...`)
+
+## Core Endpoints
+- `GET /health` — Service health check
+- `POST /v1/keys` / `GET /v1/keys` / `DELETE /v1/keys/{id}` — API key management
+- `POST /v1/websites` / `GET /v1/websites` — Website registration
+- `POST /v1/sessions/import` / `GET /v1/sessions` / `DELETE /v1/sessions/{id}` — AES-256-GCM encrypted session vault
+- `POST /v1/engines/http/request` — Tier 1 fast HTTP request with TLS impersonation
+- `POST /v1/engines/browser/inspect` — Tier 2 compact Semantic DOM map
+- `POST /v1/discovery/import` — Import Chrome Extension session + APIs + DOM map
+- `GET /v1/site/{slug}/operations` — List compiled operations & semantic map
+- `GET /v1/site/{slug}/openapi.json` — Auto-generated OpenAPI 3.1 spec
+- `GET|POST /v1/site/{slug}/{operation}` — Execute compiled endpoint
+- `POST /mcp` — JSON-RPC 2.0 MCP server (`initialize`, `tools/list`, `tools/call`)
+- `POST /v1/verifications` / `GET /verify/{token}` — Live CDP human verification center
