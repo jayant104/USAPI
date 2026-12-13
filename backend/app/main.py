@@ -14,6 +14,7 @@ from app.api.routes_keys import router as keys_router
 from app.api.routes_mcp import router as mcp_router
 from app.api.routes_sessions import router as sessions_router
 from app.api.routes_verifications import router as verifications_router
+from app.api.routes_web import router as web_router
 from app.api.routes_websites import router as websites_router
 from app.core.config import get_settings
 from app.core.security import ensure_bootstrap_admin_key
@@ -57,6 +58,7 @@ def create_app() -> FastAPI:
     app.include_router(discovery_router)
     app.include_router(mcp_router)
     app.include_router(verifications_router)
+    app.include_router(web_router)
     return app
 
 

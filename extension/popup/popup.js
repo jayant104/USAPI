@@ -123,14 +123,14 @@ pushBtn.addEventListener("click", async () => {
     }
 
     const slug = data.website.slug;
-    const opsList = (data.operations || []).join(", ") || "(semantic DOM inspection ready)";
+    const opsList = (data.operations || []).join(", ") || "universal actions (extract, research_batch, interact, upload, download)";
     lastAiPrompt = [
-      `Use USAPI at ${serverUrl} to interact with ${data.website.domain} (slug: ${slug}).`,
+      `Use USAPI at ${serverUrl} for ${data.website.domain} (slug: ${slug}).`,
       `API Key: ${apiKey}`,
-      `MCP Endpoint: ${serverUrl}/mcp`,
-      `OpenAPI Spec: ${serverUrl}${data.openapi_url}`,
-      `Operations: ${opsList}`,
-      `Semantic Map: GET ${serverUrl}/v1/site/${slug}/operations`,
+      `Universal Web Endpoint: POST ${serverUrl}/v1/web`,
+      `MCP Endpoint: ${serverUrl}/mcp (tool: usapi_web)`,
+      `Supported Actions: extract, research_batch, interact, upload, download, api`,
+      `Site Operations: ${opsList}`,
     ].join("\n");
 
     copyAiBtn.classList.remove("hidden");

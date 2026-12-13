@@ -8,7 +8,17 @@ http://localhost:8000
 ## Authentication
 Header: `Authorization: Bearer usapi_live_...` (or `X-API-Key: usapi_live_...`)
 
-## Core Endpoints
+## Universal Web API (All-in-One)
+- `POST /v1/web` — Single endpoint for all web tasks:
+  - `extract`: `{"action":"extract","url":"https://...","fields":["title","phones","emails","links","text"]}`
+  - `research_batch`: `{"action":"research_batch","urls":["..."],"fields":["title","phones","emails"]}`
+  - `interact`: `{"action":"interact","website":"slug","steps":[{"type":"fill","target":"Search","value":"..."},{"type":"click","target":"Submit"}]}`
+  - `upload`: `{"action":"upload","website":"slug","file_path":"C:/file.png"}` (returns clean generated `primary_link` & `result_links`)
+  - `download`: `{"action":"download","url":"https://.../file.pdf"}`
+  - `api`: `{"action":"api","website":"slug","operation":"op_name","body":{...}}`
+- `POST /mcp` — JSON-RPC 2.0 MCP server (`initialize`, `tools/list`, `tools/call`) exposing `usapi_web` + per-site tools.
+
+## Core Management Endpoints
 - `GET /health` — Service health check
 - `POST /v1/keys` / `GET /v1/keys` / `DELETE /v1/keys/{id}` — API key management
 - `POST /v1/websites` / `GET /v1/websites` — Website registration

@@ -11,6 +11,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.adapters.executor import find_operation, list_operations, run_adapter_operation
+from app.api.routes_web import UniversalWebRequest, execute_universal_web
 from app.core.security import check_website_permission, require_api_key
 from app.core.vault import get_vault
 from app.db.models import AdapterSpec, ApiKey, EncryptedCredential, SessionRecord, Website
@@ -56,7 +57,29 @@ async def mcp_endpoint(
                 select(Website, AdapterSpec).join(AdapterSpec, AdapterSpec.website_id == Website.id)
             )
         ).all()
-        tools: list[dict[str, Any]] = []
+        tools: list[dict[str, Any]] = [
+            {
+                "name": "usapi_web",
+                "description": "Universal Web API: extract (title/phones/emails/links/text), research_batch (parallel URLs), interact (click/fill), upload (returns clean result links), download, or api.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "action": {"type": "string", "enum": ["extract", "research_batch", "interact", "upload", "download", "api"]},
+                        "website": {"type": "string"},
+                        "url": {"type": "string"},
+                        "urls": {"type": "array", "items": {"type": "string"}},
+                        "fields": {"type": "array", "items": {"type": "string"}},
+                        "steps": {"type": "array", "items": {"type": "object"}},
+                        "file_path": {"type": "string"},
+                        "target": {"type": "string"},
+                        "operation": {"type": "string"},
+                        "query": {"type": "object"},
+                        "body": {"type": "object"},
+                    },
+                    "required": ["action"],
+                },
+            }
+        ]
         for website, adapter in rows:
             for op in list_operations(adapter.yaml_spec):
                 tools.append(
@@ -77,6 +100,16 @@ async def mcp_endpoint(
     if payload.method == "tools/call":
         tool_name = str(payload.params.get("name", ""))
         arguments = payload.params.get("arguments") or {}
+        if tool_name == "usapi_web":
+            req = UniversalWebRequest(**arguments)
+            result = await execute_universal_web(req, db, api_key)
+            return _ok(
+                payload.id,
+                {
+                    "content": [{"type": "text", "text": json.dumps(result)}],
+                    "isError": not result.get("success", False),
+                },
+            )
         parts = tool_name.split("__", 2)
         if len(parts) != 3 or parts[0] != "usapi":
             return _err(payload.id, -32602, f"Invalid tool name '{tool_name}'.")
