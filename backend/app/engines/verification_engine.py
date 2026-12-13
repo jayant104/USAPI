@@ -1,0 +1,53 @@
+"""Verification Center engine: one-time jobs and live CDP screencast sessions."""
+
+from __future__ import annotations
+
+import secrets
+from datetime import timedelta
+from typing import Any
+
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.db.models import VerificationJob, utcnow
+
+
+async def create_verification_job(
+    db: AsyncSession,
+    website_id: str,
+    session_id: str,
+    target_url: str,
+    verification_type: str = "human_action",
+    ttl_seconds: int = 300,
+) -> VerificationJob:
+    """Create and persist a one-time verification job."""
+    job = VerificationJob(
+        website_id=website_id,
+        session_id=session_id,
+        token=secrets.token_urlsafe(24),
+        verification_type=verification_type,
+        status="pending",
+        target_url=target_url,
+        expires_at=utcnow() + timedelta(seconds=ttl_seconds),
+    )
+    db.add(job)
+    await db.commit()
+    await db.refresh(job)
+    return job
+
+
+def is_job_expired(job: VerificationJob) -> bool:
+    expires = job.expires_at
+    now = utcnow()
+    if expires.tzinfo is None:
+        now = now.replace(tzinfo=None)
+    return now > expires
+
+
+def build_verification_payload(job: VerificationJob, ttl_seconds: int = 300) -> dict[str, Any]:
+    return {
+        "id": job.id,
+        "type": job.verification_type,
+        "status": job.status,
+        "verification_url": f"/verify/{job.token}",
+        "expires_in": ttl_seconds,
+    }

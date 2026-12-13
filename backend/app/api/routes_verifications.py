@@ -1,0 +1,297 @@
+"""Verification Center REST + Live CDP WebSocket + Built-in Verify Page."""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import datetime
+from typing import Annotated, Any
+
+from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisconnect, status
+from fastapi.responses import HTMLResponse
+from pydantic import BaseModel, Field
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.security import check_website_permission, require_api_key
+from app.core.vault import get_vault
+from app.db.models import (
+    ApiKey,
+    EncryptedCredential,
+    SessionRecord,
+    VerificationJob,
+    Website,
+    utcnow,
+)
+from app.db.session import AsyncSessionLocal, get_db
+from app.engines.browser_engine import browser_pool
+from app.engines.verification_engine import (
+    build_verification_payload,
+    create_verification_job,
+    is_job_expired,
+)
+
+router = APIRouter(tags=["verification-center"])
+
+
+class CreateVerificationRequest(BaseModel):
+    session_id: str
+    target_url: str = Field(min_length=4, max_length=1000)
+    verification_type: str = Field(default="human_action", max_length=40)
+    ttl_seconds: int = Field(default=300, ge=30, le=1800)
+
+
+class VerificationResponse(BaseModel):
+    id: str
+    website_id: str
+    session_id: str
+    verification_type: str
+    status: str
+    target_url: str
+    expires_at: datetime
+    created_at: datetime
+
+
+@router.post("/v1/verifications", status_code=status.HTTP_201_CREATED)
+async def create_verification(
+    payload: CreateVerificationRequest,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    api_key: Annotated[ApiKey, Depends(require_api_key)],
+) -> dict[str, Any]:
+    row = (
+        await db.execute(
+            select(SessionRecord, Website)
+            .join(Website, SessionRecord.website_id == Website.id)
+            .where(SessionRecord.id == payload.session_id)
+        )
+    ).first()
+    if not row:
+        raise HTTPException(status_code=404, detail="Session not found.")
+    session_record, website = row
+    check_website_permission(api_key, website.slug)
+
+    session_record.status = "verification_required"
+    job = await create_verification_job(
+        db=db,
+        website_id=website.id,
+        session_id=session_record.id,
+        target_url=payload.target_url,
+        verification_type=payload.verification_type,
+        ttl_seconds=payload.ttl_seconds,
+    )
+    return {
+        "success": True,
+        "verification": build_verification_payload(job, ttl_seconds=payload.ttl_seconds),
+    }
+
+
+@router.get("/v1/verifications", response_model=list[VerificationResponse])
+async def list_verifications(
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[ApiKey, Depends(require_api_key)],
+) -> list[VerificationResponse]:
+    result = await db.execute(select(VerificationJob).order_by(VerificationJob.created_at.desc()))
+    return [VerificationResponse.model_validate(j, from_attributes=True) for j in result.scalars().all()]
+
+
+@router.get("/v1/verifications/{job_id}", response_model=VerificationResponse)
+async def get_verification(
+    job_id: str,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[ApiKey, Depends(require_api_key)],
+) -> VerificationResponse:
+    job = (await db.execute(select(VerificationJob).where(VerificationJob.id == job_id))).scalar_one_or_none()
+    if not job:
+        raise HTTPException(status_code=404, detail="Verification job not found.")
+    return VerificationResponse.model_validate(job, from_attributes=True)
+
+
+@router.post("/v1/verifications/{token}/complete")
+async def complete_verification(
+    token: str,
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> dict[str, Any]:
+    """Mark a one-time verification job complete and restore session status."""
+    job = (await db.execute(select(VerificationJob).where(VerificationJob.token == token))).scalar_one_or_none()
+    if not job:
+        raise HTTPException(status_code=404, detail="Invalid verification token.")
+    if job.status != "pending":
+        raise HTTPException(status_code=409, detail=f"Verification job already '{job.status}'.")
+    if is_job_expired(job):
+        job.status = "expired"
+        await db.commit()
+        raise HTTPException(status_code=410, detail="Verification link expired.")
+
+    session_record = (
+        await db.execute(select(SessionRecord).where(SessionRecord.id == job.session_id))
+    ).scalar_one_or_none()
+    if session_record:
+        session_record.status = "active"
+        session_record.last_validated_at = utcnow()
+
+    job.status = "completed"
+    await db.commit()
+    return {
+        "success": True,
+        "status": "session_restored",
+        "verification_id": job.id,
+        "resumable": True,
+    }
+
+
+@router.websocket("/v1/verifications/ws/{token}")
+async def verification_live_ws(websocket: WebSocket, token: str) -> None:
+    """Live CDP Screencast over WebSocket for human-in-the-loop CAPTCHA/OTP verification."""
+    await websocket.accept()
+    async with AsyncSessionLocal() as db:
+        row = (
+            await db.execute(
+                select(VerificationJob, Website, SessionRecord, EncryptedCredential)
+                .join(Website, VerificationJob.website_id == Website.id)
+                .join(SessionRecord, VerificationJob.session_id == SessionRecord.id)
+                .outerjoin(EncryptedCredential, EncryptedCredential.session_id == SessionRecord.id)
+                .where(VerificationJob.token == token)
+            )
+        ).first()
+
+    if not row:
+        await websocket.send_json({"type": "error", "message": "Invalid verification token."})
+        await websocket.close()
+        return
+
+    job, website, session_record, cred = row
+    if job.status != "pending" or is_job_expired(job):
+        await websocket.send_json({"type": "error", "message": "Verification job expired or already completed."})
+        await websocket.close()
+        return
+
+    bundle: dict[str, Any] = {}
+    if cred is not None:
+        bundle = get_vault().decrypt_json(cred.nonce, cred.ciphertext, aad=f"{website.id}:{session_record.id}")
+
+    context, page = await browser_pool.inspect_page(
+        url=job.target_url, secret_bundle=bundle, base_url=website.base_url
+    )
+    cdp = await context.new_cdp_session(page)
+
+    async def on_screencast_frame(params: dict[str, Any]) -> None:
+        try:
+            await websocket.send_json({"type": "frame", "data": params["data"]})
+            await cdp.send("Page.screencastFrameAck", {"sessionId": params["sessionId"]})
+        except Exception:
+            pass
+
+    cdp.on("Page.screencastFrame", lambda params: asyncio.create_task(on_screencast_frame(params)))
+    await cdp.send("Page.startScreencast", {"format": "jpeg", "quality": 70, "maxWidth": 1280, "maxHeight": 800})
+
+    try:
+        while True:
+            msg = await websocket.receive_json()
+            action = msg.get("action")
+            if action == "click":
+                await page.mouse.click(float(msg["x"]), float(msg["y"]))
+            elif action == "type":
+                await page.keyboard.type(str(msg.get("text", "")))
+            elif action == "key":
+                await page.keyboard.press(str(msg.get("key", "Enter")))
+            elif action == "complete":
+                new_state = await context.storage_state()
+                async with AsyncSessionLocal() as db:
+                    s_rec = (
+                        await db.execute(select(SessionRecord).where(SessionRecord.id == session_record.id))
+                    ).scalar_one()
+                    c_rec = (
+                        await db.execute(
+                            select(EncryptedCredential).where(EncryptedCredential.session_id == session_record.id)
+                        )
+                    ).scalar_one_or_none()
+                    j_rec = (
+                        await db.execute(select(VerificationJob).where(VerificationJob.id == job.id))
+                    ).scalar_one()
+
+                    updated_bundle = dict(bundle)
+                    updated_bundle["storage_state"] = new_state
+                    updated_bundle["cookies"] = new_state.get("cookies", [])
+                    nonce, ct = get_vault().encrypt_json(
+                        updated_bundle, aad=f"{website.id}:{session_record.id}"
+                    )
+                    if c_rec:
+                        c_rec.nonce = nonce
+                        c_rec.ciphertext = ct
+                    else:
+                        db.add(EncryptedCredential(session_id=session_record.id, nonce=nonce, ciphertext=ct))
+
+                    s_rec.status = "active"
+                    s_rec.cookie_count = len(updated_bundle["cookies"])
+                    s_rec.last_validated_at = utcnow()
+                    j_rec.status = "completed"
+                    await db.commit()
+
+                await websocket.send_json({"type": "completed", "status": "session_restored"})
+                break
+    except WebSocketDisconnect:
+        pass
+    finally:
+        try:
+            await cdp.send("Page.stopScreencast")
+        except Exception:
+            pass
+        await context.close()
+
+
+@router.get("/verify/{token}", response_class=HTMLResponse)
+async def verification_page(token: str) -> str:
+    """Built-in interactive Live Verification Center page."""
+    return f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>USAPI Verification Center</title>
+  <style>
+    body {{ margin:0; background:#0f172a; color:#e2e8f0; font-family:system-ui,sans-serif; display:flex; flex-direction:column; align-items:center; padding:20px; }}
+    .bar {{ display:flex; gap:12px; align-items:center; margin-bottom:12px; }}
+    button {{ background:#0284c7; color:#fff; border:none; padding:10px 16px; border-radius:8px; font-weight:600; cursor:pointer; }}
+    canvas {{ border:1px solid #334155; border-radius:8px; max-width:100%; cursor:pointer; background:#020617; }}
+    #status {{ color:#38bdf8; font-size:14px; }}
+  </style>
+</head>
+<body>
+  <div class="bar">
+    <strong>USAPI Live Verification</strong>
+    <span id="status">Connecting to live browser...</span>
+    <button id="done">Complete &amp; Restore Session</button>
+  </div>
+  <canvas id="view" width="1280" height="800"></canvas>
+  <script>
+    const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const ws = new WebSocket(`${{proto}}//${{location.host}}/v1/verifications/ws/{token}`);
+    const canvas = document.getElementById('view');
+    const ctx = canvas.getContext('2d');
+    const statusEl = document.getElementById('status');
+
+    ws.onopen = () => statusEl.textContent = 'Connected — complete verification below';
+    ws.onmessage = (ev) => {{
+      const msg = JSON.parse(ev.data);
+      if (msg.type === 'frame') {{
+        const img = new Image();
+        img.onload = () => ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        img.src = 'data:image/jpeg;base64,' + msg.data;
+      }} else if (msg.type === 'completed') {{
+        statusEl.textContent = 'Session restored! You can close this tab.';
+      }} else if (msg.type === 'error') {{
+        statusEl.textContent = 'Error: ' + msg.message;
+      }}
+    }};
+    canvas.addEventListener('click', (e) => {{
+      const r = canvas.getBoundingClientRect();
+      const x = ((e.clientX - r.left) / r.width) * canvas.width;
+      const y = ((e.clientY - r.top) / r.height) * canvas.height;
+      ws.send(JSON.stringify({{ action: 'click', x, y }}));
+    }});
+    window.addEventListener('keydown', (e) => {{
+      if (e.key.length === 1) ws.send(JSON.stringify({{ action: 'type', text: e.key }}));
+      else ws.send(JSON.stringify({{ action: 'key', key: e.key }}));
+    }});
+    document.getElementById('done').onclick = () => ws.send(JSON.stringify({{ action: 'complete' }}));
+  </script>
+</body>
+</html>"""
