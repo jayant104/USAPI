@@ -1,0 +1,9 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "usapi-extension-mirror",
+  "main": "src/index.js",
+  "compatibility_date": "2026-12-01",
+  "vars": {
+    "GITHUB_ZIP_URL": "https://raw.githubusercontent.com/jayant104/USAPI/main/dist/usapi-extension.zip"
+  }
+}

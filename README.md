@@ -12,11 +12,14 @@ Paste this repo URL (`https://github.com/jayant104/USAPI`) into any AI Agent (An
 
 *(Or run `.\setup.ps1` on Windows / `./install.sh` on Linux/macOS / `docker compose up --build`.)*
 
-### Step 2: Load the Chrome Extension (Once)
+### Step 2: Download & Load the Chrome Extension (Once)
+* **Direct 1-Click Download:** [Download `usapi-extension.zip`](https://github.com/jayant104/USAPI/raw/main/dist/usapi-extension.zip) → Unzip it.
 1. Open `chrome://extensions` in Chrome or Edge.
 2. Turn **Developer mode** ON.
-3. Click **Load unpacked** → select the `extension/` folder.
+3. Click **Load unpacked** → select the unzipped folder (or `extension/` if you cloned the repo).
 4. The extension **auto-connects** to your local USAPI server (`http://localhost:8000`) with zero manual key setup!
+
+*(Optional Cloudflare Edge Mirror: Deploy `cloudflare/` in 1 command with `cd cloudflare && npx wrangler deploy` to host a fast global Cloudflare Workers download page at `/download/usapi-extension.zip`.)*
 
 ### Step 3: Capture Any Website & Give to AI Agent
 1. Open any website where you are logged in.
