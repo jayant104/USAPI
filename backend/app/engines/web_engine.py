@@ -349,6 +349,18 @@ async def interact_steps(
                 await loc.first.click(timeout=8000)
             elif stype == "press":
                 await page.keyboard.press(str(step.get("key", "Enter")))
+            elif stype == "scroll":
+                count = int(step.get("count", 5))
+                scroll_target = str(step.get("target", ""))
+                for _ in range(count):
+                    if scroll_target:
+                        await page.evaluate(
+                            "(sel) => { const el = document.querySelector(sel); if (el) el.scrollBy(0, 800); else window.scrollBy(0, 800); }",
+                            scroll_target,
+                        )
+                    else:
+                        await page.evaluate("() => window.scrollBy(0, 800)")
+                    await page.wait_for_timeout(int(step.get("delay_ms", 600)))
             elif stype == "wait":
                 await page.wait_for_timeout(int(step.get("ms", 1000)))
             elif stype == "extract":

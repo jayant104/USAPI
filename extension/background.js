@@ -1,7 +1,8 @@
 // USAPI Background Service Worker — Network API Recorder & Session Packager
 
 const STATIC_EXT_RE = /\.(css|js|mjs|png|jpe?g|gif|svg|webp|ico|woff2?|ttf|eot|map)(\?|$)/i;
-const NOISE_HOST_RE = /(google-analytics\.com|googletagmanager\.com|doubleclick\.net|facebook\.net|hotjar\.com|sentry\.io)/i;
+const NOISE_HOST_RE = /(google-analytics\.com|googletagmanager\.com|doubleclick\.net|facebook\.net|hotjar\.com|sentry\.io|play\.google\.com)/i;
+const NOISE_PATH_RE = /(log204|gen_204|\/maps\/vt|vt\/pb|vt\/stream|pinlet|passiveassist|survey\/event|cleardot|metrics)/i;
 
 // tabId -> { recording: boolean, domain: string, calls: Map<string, object> }
 const tabState = new Map();
@@ -16,6 +17,7 @@ function getTabState(tabId) {
 function shouldCapture(url) {
   if (!url || (!url.startsWith("http://") && !url.startsWith("https://"))) return false;
   if (STATIC_EXT_RE.test(url)) return false;
+  if (NOISE_PATH_RE.test(url)) return false;
   try {
     const parsed = new URL(url);
     if (NOISE_HOST_RE.test(parsed.hostname)) return false;
@@ -196,6 +198,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         },
         discovered_apis: Array.from(state.calls.values()),
         semantic_map: domSnapshot.semantic_map,
+        page_snapshot: domSnapshot.page_snapshot || {},
       };
       sendResponse({ ok: true, payload });
     }

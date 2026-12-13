@@ -123,15 +123,19 @@ pushBtn.addEventListener("click", async () => {
     }
 
     const slug = data.website.slug;
-    const opsList = (data.operations || []).join(", ") || "universal actions (extract, research_batch, interact, upload, download)";
+    const ops = data.operations || [];
+    const opsList = ops.slice(0, 8).join(", ") + (ops.length > 8 ? ` (+${ops.length - 8} more)` : "");
     lastAiPrompt = [
       `Use USAPI at ${serverUrl} for ${data.website.domain} (slug: ${slug}).`,
       `API Key: ${apiKey}`,
-      `Universal Web Endpoint: POST ${serverUrl}/v1/web`,
-      `MCP Endpoint: ${serverUrl}/mcp (tool: usapi_web)`,
-      `Supported Actions: extract, research_batch, interact, upload, download, api`,
-      `Site Operations: ${opsList}`,
-    ].join("\n");
+      `1) Instant Captured Page Data (text/phones/emails): GET ${serverUrl}/v1/site/${slug}/snapshot`,
+      `2) Universal Web Actions (extract, research_batch, interact+scroll, upload, download): POST ${serverUrl}/v1/web`,
+      `   Example: {"action":"extract","website":"${slug}","url":"${activeTab.url}"}`,
+      `3) MCP Endpoint: ${serverUrl}/mcp (tool: usapi_web)`,
+      ops.length ? `4) Captured APIs: ${opsList}` : "",
+    ]
+      .filter(Boolean)
+      .join("\n");
 
     copyAiBtn.classList.remove("hidden");
     showOutput(`Ready! ${data.operations_compiled} APIs compiled for ${slug}. Click button #3 to copy for your AI Agent.`);

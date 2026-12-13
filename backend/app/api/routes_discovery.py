@@ -57,6 +57,7 @@ class DiscoveryImportRequest(BaseModel):
     session: DiscoverySession
     discovered_apis: list[dict[str, Any]] = Field(default_factory=list)
     semantic_map: dict[str, Any] = Field(default_factory=dict)
+    page_snapshot: dict[str, Any] = Field(default_factory=dict)
 
 
 @router.post("/v1/discovery/import", status_code=status.HTTP_201_CREATED)
@@ -109,19 +110,22 @@ async def import_from_extension(
     db.add(EncryptedCredential(session_id=session_record.id, nonce=nonce, ciphertext=ciphertext))
 
     yaml_spec, ops = compile_adapter_yaml(slug, website.base_url, payload.discovered_apis)
+    stored_map = dict(payload.semantic_map)
+    if payload.page_snapshot:
+        stored_map["page_snapshot"] = payload.page_snapshot
     adapter = (
         await db.execute(select(AdapterSpec).where(AdapterSpec.website_id == website.id))
     ).scalar_one_or_none()
     if adapter:
         adapter.yaml_spec = yaml_spec
-        adapter.semantic_map_json = json.dumps(payload.semantic_map)
+        adapter.semantic_map_json = json.dumps(stored_map)
         adapter.operation_count = len(ops)
     else:
         db.add(
             AdapterSpec(
                 website_id=website.id,
                 yaml_spec=yaml_spec,
-                semantic_map_json=json.dumps(payload.semantic_map),
+                semantic_map_json = json.dumps(stored_map),
                 operation_count=len(ops),
             )
         )
@@ -160,6 +164,31 @@ async def get_site_operations(
         "website": website.slug,
         "operations": ops,
         "semantic_map": semantic_map,
+    }
+
+
+@router.get("/v1/site/{slug}/snapshot")
+async def get_site_snapshot(
+    slug: str,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    api_key: Annotated[ApiKey, Depends(require_api_key)],
+) -> dict[str, Any]:
+    """Return the latest live page snapshot (text, phones, emails) captured by the extension."""
+    check_website_permission(api_key, slug)
+    row = (
+        await db.execute(
+            select(Website, AdapterSpec)
+            .outerjoin(AdapterSpec, AdapterSpec.website_id == Website.id)
+            .where(Website.slug == slug)
+        )
+    ).first()
+    if not row:
+        raise HTTPException(status_code=404, detail=f"Website '{slug}' not found.")
+    website, adapter = row
+    data = json.loads(adapter.semantic_map_json) if adapter else {}
+    return {
+        "website": website.slug,
+        "snapshot": data.get("page_snapshot", {}),
     }
 
 

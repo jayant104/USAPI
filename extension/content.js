@@ -108,6 +108,25 @@ window.addEventListener("message", (event) => {
   });
 });
 
+function extractPageSnapshot() {
+  const text = (document.body ? document.body.innerText : "").replace(/\s+\n/g, "\n").trim();
+  const emails = Array.from(new Set(text.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g) || []));
+  const phones = Array.from(
+    new Set(
+      (text.match(/(?:\+?\d{1,3}[\s-]?)?(?:\(\d{2,5}\)|\d{2,5})[\s-]?\d{3,5}[\s-]?\d{3,5}/g) || []).filter(
+        (p) => p.replace(/\D/g, "").length >= 8 && p.replace(/\D/g, "").length <= 13
+      )
+    )
+  );
+  return {
+    title: document.title,
+    url: window.location.href,
+    emails: emails.slice(0, 100),
+    phones: phones.slice(0, 100),
+    text: text.slice(0, 30000),
+  };
+}
+
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (msg.type === "USAPI_INJECT_HOOK") {
     injectPageFetchHook();
@@ -120,6 +139,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       session_storage: readStorage(window.sessionStorage),
       user_agent: navigator.userAgent,
       semantic_map: extractSemanticMap(),
+      page_snapshot: extractPageSnapshot(),
     });
     return true;
   }
