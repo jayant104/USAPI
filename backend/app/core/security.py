@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import secrets
+import sys
 from typing import Annotated
 
 from fastapi import Depends, Header, HTTPException, status
@@ -42,8 +43,9 @@ async def ensure_bootstrap_admin_key(db: AsyncSession) -> str | None:
         key_hash = hash_api_key(raw_key)
     else:
         raw_key, prefix, key_hash = generate_api_key()
-        DATA_DIR.mkdir(parents=True, exist_ok=True)
-        (DATA_DIR / ".admin.key").write_text(raw_key, encoding="utf-8")
+        if "pytest" not in sys.modules:
+            DATA_DIR.mkdir(parents=True, exist_ok=True)
+            (DATA_DIR / ".admin.key").write_text(raw_key, encoding="utf-8")
 
     admin_record = ApiKey(
         name="bootstrap-admin",
