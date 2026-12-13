@@ -24,7 +24,7 @@ async function autoConnectLocal(serverUrl) {
     const res = await fetch(`${serverUrl}/v1/local/bootstrap`);
     if (res.ok) {
       const data = await res.json();
-      if (!apiKeyInput.value && data.api_key) {
+      if (data.api_key) {
         apiKeyInput.value = data.api_key;
         chrome.storage.local.set({ usapiServerUrl: serverUrl, usapiApiKey: data.api_key });
       }
