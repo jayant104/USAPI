@@ -17,9 +17,12 @@ from app.engines.browser_engine import browser_pool
 from app.engines.http_engine import _cookies_to_dict, http_engine
 
 EMAIL_RE = re.compile(r"[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}")
-PHONE_RE = re.compile(r"(?:\+?\d{1,3}[\s.-]?)?(?:\(?\d{2,4}\)?[\s.-]?)\d{3,4}[\s.-]?\d{3,4}")
+# Strict phone pattern: requires country code (+), parentheses, or hyphenated/grouped digits; avoids decimals.
+PHONE_RE = re.compile(
+    r"(?<![\d.])(?:\+\d{1,3}[\s-]?(?:\(?\d{2,5}\)?[\s-]?){2,3}\d{3,5}|\(\d{2,4}\)[\s-]?\d{3,4}[\s-]?\d{3,4}|\d{3,4}-\d{3,4}-\d{3,4})(?![\d.])"
+)
 URL_RE = re.compile(r"https?://[^\s\"'<>()]+")
-NOISE_URL_RE = re.compile(r"\.(css|js|png|jpe?g|gif|svg|webp|ico|woff2?)(\?|$)", re.I)
+NOISE_URL_RE = re.compile(r"\.(css|js|mjs|map|woff2?|ttf|eot|ico)(\?|$)", re.I)
 
 
 class _TextAndLinkParser(HTMLParser):
@@ -31,6 +34,7 @@ class _TextAndLinkParser(HTMLParser):
         self.title_parts: list[str] = []
         self.text_parts: list[str] = []
         self.links: list[str] = []
+        self.tel_numbers: list[str] = []
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         t = tag.lower()
@@ -40,8 +44,12 @@ class _TextAndLinkParser(HTMLParser):
             self._in_title = True
         elif t == "a":
             for k, v in attrs:
-                if k.lower() == "href" and v and not v.startswith(("#", "javascript:")):
-                    self.links.append(urljoin(self.base_url, v.strip()))
+                if k.lower() == "href" and v:
+                    href = v.strip()
+                    if href.startswith("tel:"):
+                        self.tel_numbers.append(href[4:].strip())
+                    elif not href.startswith(("#", "javascript:")):
+                        self.links.append(urljoin(self.base_url, href))
 
     def handle_endtag(self, tag: str) -> None:
         t = tag.lower()
@@ -73,8 +81,8 @@ def extract_from_html(html: str, base_url: str, fields: list[str] | None = None)
     if "emails" in wanted:
         out["emails"] = sorted(set(EMAIL_RE.findall(full_text)))
     if "phones" in wanted:
-        raw_phones = [p.strip() for p in PHONE_RE.findall(full_text)]
-        out["phones"] = sorted({p for p in raw_phones if sum(c.isdigit() for c in p) >= 8})
+        raw_phones = list(parser.tel_numbers) + [p.strip() for p in PHONE_RE.findall(full_text)]
+        out["phones"] = sorted({p for p in raw_phones if 8 <= sum(c.isdigit() for c in p) <= 15})
     if "links" in wanted:
         seen: list[str] = []
         for link in parser.links:
@@ -167,9 +175,14 @@ def _extract_clean_result_links(
     input_values: list[str],
     body_text: str,
     origin_host: str,
+    network_links: list[str] | None = None,
 ) -> list[str]:
     """Return only clean newly-generated share/result URLs without page clutter."""
     candidates: list[str] = []
+    for u in network_links or []:
+        if u not in before_links and not NOISE_URL_RE.search(u):
+            candidates.append(u.rstrip(".,;"))
+
     for val in input_values:
         for u in URL_RE.findall(val):
             if not NOISE_URL_RE.search(u):
@@ -200,7 +213,7 @@ async def upload_and_get_links(
     base_url: str | None = None,
     target_selector: str | None = None,
     submit_selector: str | None = None,
-    wait_ms: int = 3000,
+    wait_ms: int = 5000,
 ) -> dict[str, Any]:
     """Upload a local file via Playwright and return clean generated result links."""
     local_file = Path(file_path)
@@ -208,46 +221,77 @@ async def upload_and_get_links(
         raise FileNotFoundError(f"File not found: {file_path}")
 
     started = time.perf_counter()
-    context, page = await browser_pool.inspect_page(
-        url=url, secret_bundle=secret_bundle, base_url=base_url or url
-    )
+    context = None
     try:
+        context, page = await browser_pool.inspect_page(
+            url=url, secret_bundle=secret_bundle, base_url=base_url or url
+        )
+        network_links: list[str] = []
+
+        async def _on_response(resp: Any) -> None:
+            try:
+                if resp.request.method in ("POST", "PUT") and resp.status < 400:
+                    text = await resp.text()
+                    for u in URL_RE.findall(text):
+                        if not NOISE_URL_RE.search(u):
+                            network_links.append(u.replace("\\/", "/"))
+            except Exception:
+                pass
+
+        page.on("response", lambda r: asyncio.create_task(_on_response(r)))
+
         before_hrefs: set[str] = set(
             await page.evaluate("() => Array.from(document.querySelectorAll('a[href]')).map(a => a.href)")
         )
 
-        file_input = page.locator(target_selector or 'input[type="file"]').first
-        await file_input.set_input_files(str(local_file))
+        file_input = page.locator(target_selector or 'input[type="file"]')
+        if await file_input.count() == 0:
+            return {
+                "success": False,
+                "latency_ms": int((time.perf_counter() - started) * 1000),
+                "error": "No file input (<input type='file'>) found on this page.",
+                "primary_link": None,
+                "result_links": [],
+            }
+
+        await file_input.first.set_input_files(str(local_file), timeout=10000)
 
         if submit_selector:
-            await page.locator(submit_selector).first.click()
+            await page.locator(submit_selector).first.click(timeout=5000)
         else:
             auto_submit = page.locator(
                 'button[type="submit"], input[type="submit"], button:has-text("Upload"), button:has-text("Submit")'
             )
             if await auto_submit.count() > 0 and await auto_submit.first.is_visible():
-                await auto_submit.first.click()
+                await auto_submit.first.click(timeout=5000)
 
-        await page.wait_for_timeout(wait_ms)
-
-        after_hrefs: list[str] = await page.evaluate(
-            "() => Array.from(document.querySelectorAll('a[href]')).map(a => a.href)"
-        )
-        input_vals: list[str] = await page.evaluate(
-            "() => Array.from(document.querySelectorAll('input, textarea')).map(el => el.value || '')"
-        )
-        body_text: str = await page.evaluate("() => document.body ? document.body.innerText : ''")
+        # Poll for generated share link so we return immediately once ready
         origin_host = urlparse(page.url).netloc
+        result_links: list[str] = []
+        elapsed = 0
+        max_wait = max(wait_ms, 2000)
+        while elapsed < max_wait:
+            await page.wait_for_timeout(500)
+            elapsed += 500
+            after_hrefs: list[str] = await page.evaluate(
+                "() => Array.from(document.querySelectorAll('a[href]')).map(a => a.href)"
+            )
+            input_vals: list[str] = await page.evaluate(
+                "() => Array.from(document.querySelectorAll('input, textarea')).map(el => el.value || '')"
+            )
+            body_text: str = await page.evaluate("() => document.body ? document.body.innerText : ''")
+            result_links = _extract_clean_result_links(
+                before_links=before_hrefs,
+                after_links=after_hrefs,
+                input_values=input_vals,
+                body_text=body_text,
+                origin_host=origin_host,
+                network_links=network_links,
+            )
+            if result_links:
+                break
 
-        result_links = _extract_clean_result_links(
-            before_links=before_hrefs,
-            after_links=after_hrefs,
-            input_values=input_vals,
-            body_text=body_text,
-            origin_host=origin_host,
-        )
         latency_ms = int((time.perf_counter() - started) * 1000)
-
         return {
             "success": True,
             "latency_ms": latency_ms,
@@ -255,8 +299,17 @@ async def upload_and_get_links(
             "primary_link": result_links[0] if result_links else (page.url if page.url != url else None),
             "result_links": result_links,
         }
+    except Exception as exc:
+        return {
+            "success": False,
+            "latency_ms": int((time.perf_counter() - started) * 1000),
+            "error": str(exc),
+            "primary_link": None,
+            "result_links": [],
+        }
     finally:
-        await context.close()
+        if context is not None:
+            await context.close()
 
 
 async def interact_steps(
@@ -265,22 +318,37 @@ async def interact_steps(
     secret_bundle: dict[str, Any] | None = None,
     base_url: str | None = None,
 ) -> dict[str, Any]:
-    """Execute multi-step browser actions (fill, click, wait, extract) in one session."""
+    """Execute multi-step browser actions (fill, click, press, wait, extract) in one session."""
     started = time.perf_counter()
-    context, page = await browser_pool.inspect_page(
-        url=url, secret_bundle=secret_bundle, base_url=base_url or url
-    )
+    context = None
     extracted: dict[str, Any] = {}
     try:
+        context, page = await browser_pool.inspect_page(
+            url=url, secret_bundle=secret_bundle, base_url=base_url or url
+        )
         for step in steps:
             stype = str(step.get("type", "")).lower()
             target = str(step.get("target", ""))
-            if stype == "fill":
-                loc = page.locator(target) if target.startswith(("#", ".", "[")) else page.get_by_placeholder(target).or_(page.get_by_label(target))
-                await loc.first.fill(str(step.get("value", "")))
+            if stype == "goto":
+                await page.goto(str(step.get("url", target)), wait_until="domcontentloaded", timeout=15000)
+            elif stype == "fill":
+                loc = (
+                    page.locator(target)
+                    if target.startswith(("#", ".", "["))
+                    else page.get_by_placeholder(target)
+                    .or_(page.get_by_label(target))
+                    .or_(page.get_by_role("searchbox"))
+                )
+                await loc.first.fill(str(step.get("value", "")), timeout=8000)
             elif stype == "click":
-                loc = page.locator(target) if target.startswith(("#", ".", "[")) else page.get_by_role("button", name=target).or_(page.get_by_text(target))
-                await loc.first.click()
+                loc = (
+                    page.locator(target)
+                    if target.startswith(("#", ".", "["))
+                    else page.get_by_role("button", name=target).or_(page.get_by_text(target))
+                )
+                await loc.first.click(timeout=8000)
+            elif stype == "press":
+                await page.keyboard.press(str(step.get("key", "Enter")))
             elif stype == "wait":
                 await page.wait_for_timeout(int(step.get("ms", 1000)))
             elif stype == "extract":
@@ -297,5 +365,14 @@ async def interact_steps(
             "final_url": page.url,
             "extracted": extracted,
         }
+    except Exception as exc:
+        return {
+            "success": False,
+            "latency_ms": int((time.perf_counter() - started) * 1000),
+            "final_url": page.url,
+            "error": str(exc),
+            "extracted": extracted,
+        }
     finally:
-        await context.close()
+        if context is not None:
+            await context.close()

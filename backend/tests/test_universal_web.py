@@ -59,10 +59,11 @@ def test_extract_from_html_contacts_and_title():
 
 
 def test_extract_clean_result_links_filters_noise():
-    before = {"https://host.test/about", "https://host.test/privacy"}
+    before = {"https://host.test/about", "https://host.test/logo.png"}
     after = [
         "https://host.test/about",
         "https://host.test/logo.png",
+        "https://host.test/style.css",
         "https://host.test/f/abc123",
     ]
     links = _extract_clean_result_links(
