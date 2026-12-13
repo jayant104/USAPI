@@ -30,6 +30,8 @@ class Settings(BaseSettings):
     master_key: str = ""
     admin_key: str = ""
     cors_origins: str = "http://localhost:3000,http://127.0.0.1:3000"
+    allow_localhost_targets: bool = False
+    max_browser_contexts: int = 4
 
     @property
     def cors_origin_list(self) -> list[str]:

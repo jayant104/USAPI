@@ -11,10 +11,12 @@ from typing import Any
 from urllib.parse import urljoin, urlparse
 
 from curl_cffi.requests import AsyncSession
+from fastapi import HTTPException
 
 from app.core.config import DATA_DIR
+from app.core.ssrf import validate_outbound_url
 from app.engines.browser_engine import browser_pool
-from app.engines.http_engine import _cookies_to_dict, http_engine
+from app.engines.http_engine import filter_cookies_for_url, http_engine
 
 EMAIL_RE = re.compile(r"[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}")
 # Strict phone pattern: requires country code (+), parentheses, or hyphenated/grouped digits; avoids decimals.
@@ -134,24 +136,35 @@ async def download_file(
     secret_bundle: dict[str, Any] | None = None,
     filename: str | None = None,
 ) -> dict[str, Any]:
-    """Download a file using Fast HTTP with session cookies/headers."""
+    """Download a file using Fast HTTP with SSRF validation, isolated cookies, and safe redirects."""
+    current_url = validate_outbound_url(url)
     downloads_dir = DATA_DIR / "downloads"
     downloads_dir.mkdir(parents=True, exist_ok=True)
 
     headers: dict[str, str] = {}
-    cookies: dict[str, str] = {}
+    raw_cookies: list[dict[str, Any]] = []
     if secret_bundle:
         if isinstance(secret_bundle.get("headers"), dict):
             headers.update({str(k): str(v) for k, v in secret_bundle["headers"].items()})
         if secret_bundle.get("user_agent"):
             headers.setdefault("User-Agent", str(secret_bundle["user_agent"]))
         if isinstance(secret_bundle.get("cookies"), list):
-            cookies.update(_cookies_to_dict(secret_bundle["cookies"]))
+            raw_cookies = secret_bundle["cookies"]
 
     started = time.perf_counter()
     async with AsyncSession(impersonate="chrome") as session:
-        resp = await session.get(url, headers=headers, cookies=cookies, timeout=30.0)
+        resp = None
+        for _ in range(6):
+            req_cookies = filter_cookies_for_url(raw_cookies, current_url)
+            resp = await session.get(
+                current_url, headers=headers, cookies=req_cookies, timeout=30.0, allow_redirects=False
+            )
+            if resp.status_code in (301, 302, 303, 307, 308) and resp.headers.get("location"):
+                current_url = validate_outbound_url(urljoin(current_url, resp.headers["location"]))
+                continue
+            break
     latency_ms = int((time.perf_counter() - started) * 1000)
+    assert resp is not None
 
     resolved_name = filename or Path(urlparse(url).path).name or f"download_{int(time.time())}.bin"
     safe_name = re.sub(r"[^a-zA-Z0-9._-]+", "_", resolved_name)
@@ -299,6 +312,8 @@ async def upload_and_get_links(
             "primary_link": result_links[0] if result_links else (page.url if page.url != url else None),
             "result_links": result_links,
         }
+    except HTTPException:
+        raise
     except Exception as exc:
         return {
             "success": False,
@@ -377,11 +392,13 @@ async def interact_steps(
             "final_url": page.url,
             "extracted": extracted,
         }
+    except HTTPException:
+        raise
     except Exception as exc:
         return {
             "success": False,
             "latency_ms": int((time.perf_counter() - started) * 1000),
-            "final_url": page.url,
+            "final_url": "",
             "error": str(exc),
             "extracted": extracted,
         }

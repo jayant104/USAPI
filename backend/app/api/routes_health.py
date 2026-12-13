@@ -16,9 +16,11 @@ async def health_check() -> dict[str, str]:
 
 @router.get("/v1/local/bootstrap")
 async def local_bootstrap(request: Request) -> dict[str, str]:
-    """Auto-provide local dev admin key ONLY to localhost clients in development mode."""
+    """Auto-provide local dev admin key ONLY to direct localhost clients in development mode."""
     settings = get_settings()
     client_host = request.client.host if request.client else ""
+    if request.headers.get("x-forwarded-for") or request.headers.get("forwarded"):
+        raise HTTPException(status_code=403, detail="Proxied requests are not allowed for local bootstrap.")
     if settings.env != "development" or client_host not in ("127.0.0.1", "::1", "localhost"):
         raise HTTPException(status_code=403, detail="Local bootstrap is only available on localhost in development mode.")
 

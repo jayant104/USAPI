@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from datetime import datetime
 from typing import Annotated, Any
+from urllib.parse import urlparse
 
 from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisconnect, status
 from fastapi.responses import HTMLResponse
@@ -12,7 +14,9 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import get_settings
 from app.core.security import check_website_permission, require_api_key
+from app.core.ssrf import validate_outbound_url
 from app.core.vault import get_vault
 from app.db.models import (
     ApiKey,
@@ -31,6 +35,14 @@ from app.engines.verification_engine import (
 )
 
 router = APIRouter(tags=["verification-center"])
+
+_TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{16,64}$")
+
+
+def _validate_token(token: str) -> str:
+    if not _TOKEN_RE.match(token):
+        raise HTTPException(status_code=400, detail="Invalid verification token format.")
+    return token
 
 
 class CreateVerificationRequest(BaseModel):
@@ -68,6 +80,7 @@ async def create_verification(
         raise HTTPException(status_code=404, detail="Session not found.")
     session_record, website = row
     check_website_permission(api_key, website.slug)
+    validate_outbound_url(payload.target_url)
 
     session_record.status = "verification_required"
     job = await create_verification_job(
@@ -111,6 +124,7 @@ async def complete_verification(
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> dict[str, Any]:
     """Mark a one-time verification job complete and restore session status."""
+    _validate_token(token)
     job = (await db.execute(select(VerificationJob).where(VerificationJob.token == token))).scalar_one_or_none()
     if not job:
         raise HTTPException(status_code=404, detail="Invalid verification token.")
@@ -141,6 +155,17 @@ async def complete_verification(
 @router.websocket("/v1/verifications/ws/{token}")
 async def verification_live_ws(websocket: WebSocket, token: str) -> None:
     """Live CDP Screencast over WebSocket for human-in-the-loop CAPTCHA/OTP verification."""
+    if not _TOKEN_RE.match(token):
+        await websocket.close(code=1008)
+        return
+    origin = websocket.headers.get("origin")
+    if origin:
+        allowed = set(get_settings().cors_origin_list)
+        host = websocket.headers.get("host", "")
+        parsed_origin = urlparse(origin)
+        if origin not in allowed and parsed_origin.netloc != host:
+            await websocket.close(code=1008)
+            return
     await websocket.accept()
     async with AsyncSessionLocal() as db:
         row = (
@@ -241,6 +266,7 @@ async def verification_live_ws(websocket: WebSocket, token: str) -> None:
 @router.get("/verify/{token}", response_class=HTMLResponse)
 async def verification_page(token: str) -> str:
     """Built-in interactive Live Verification Center page."""
+    _validate_token(token)
     return f"""<!DOCTYPE html>
 <html lang="en">
 <head>

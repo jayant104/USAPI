@@ -39,9 +39,9 @@ class UniversalWebRequest(BaseModel):
     action: Literal["extract", "research_batch", "interact", "upload", "download", "api"]
     website: str | None = None
     url: str | None = None
-    urls: list[str] = Field(default_factory=list)
+    urls: list[str] = Field(default_factory=list, max_length=50)
     fields: list[str] = Field(default_factory=lambda: ["title", "phones", "emails", "links", "text"])
-    steps: list[dict[str, Any]] = Field(default_factory=list)
+    steps: list[dict[str, Any]] = Field(default_factory=list, max_length=25)
     file_path: str | None = None
     target: str | None = None
     submit_selector: str | None = None

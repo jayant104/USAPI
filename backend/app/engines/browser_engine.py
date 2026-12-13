@@ -1,4 +1,4 @@
-"""Tier 2: Persistent Playwright Browser Pool with isolated session contexts."""
+"""Tier 2: Persistent Playwright Browser Pool with concurrency cap, SSRF route guard, and isolated contexts."""
 
 from __future__ import annotations
 
@@ -6,7 +6,11 @@ import asyncio
 from typing import Any
 from urllib.parse import urlparse
 
-from playwright.async_api import Browser, BrowserContext, Page, Playwright, async_playwright
+from fastapi import HTTPException
+from playwright.async_api import Browser, BrowserContext, Page, Playwright, Route, async_playwright
+
+from app.core.config import get_settings
+from app.core.ssrf import validate_outbound_url
 
 
 def build_storage_state(secret_bundle: dict[str, Any], base_url: str | None = None) -> dict[str, Any]:
@@ -49,13 +53,32 @@ def build_storage_state(secret_bundle: dict[str, Any], base_url: str | None = No
     return {"cookies": normalized_cookies, "origins": origins}
 
 
+async def _ssrf_route_guard(route: Route) -> None:
+    """Abort any Playwright network request targeting disallowed/internal URLs."""
+    req_url = route.request.url
+    if req_url.startswith(("about:", "data:", "blob:")):
+        await route.continue_()
+        return
+    try:
+        validate_outbound_url(req_url)
+        await route.continue_()
+    except HTTPException:
+        await route.abort("blockedbyclient")
+
+
 class BrowserPool:
-    """Manages a shared Playwright Chromium instance with isolated BrowserContexts."""
+    """Manages a shared Playwright Chromium instance with bounded, SSRF-guarded BrowserContexts."""
 
     def __init__(self) -> None:
         self._playwright: Playwright | None = None
         self._browser: Browser | None = None
         self._lock = asyncio.Lock()
+        self._sem: asyncio.Semaphore | None = None
+
+    def _get_sem(self) -> asyncio.Semaphore:
+        if self._sem is None:
+            self._sem = asyncio.Semaphore(max(1, get_settings().max_browser_contexts))
+        return self._sem
 
     async def _ensure_browser(self) -> Browser:
         async with self._lock:
@@ -69,14 +92,31 @@ class BrowserPool:
         secret_bundle: dict[str, Any] | None = None,
         base_url: str | None = None,
     ) -> BrowserContext:
-        """Create an isolated BrowserContext preloaded with session storage_state."""
-        browser = await self._ensure_browser()
-        kwargs: dict[str, Any] = {}
-        if secret_bundle:
-            kwargs["storage_state"] = build_storage_state(secret_bundle, base_url=base_url)
-            if secret_bundle.get("user_agent"):
-                kwargs["user_agent"] = str(secret_bundle["user_agent"])
-        return await browser.new_context(**kwargs)
+        """Create a bounded, isolated, SSRF-guarded BrowserContext."""
+        await self._get_sem().acquire()
+        try:
+            browser = await self._ensure_browser()
+            kwargs: dict[str, Any] = {}
+            if secret_bundle:
+                kwargs["storage_state"] = build_storage_state(secret_bundle, base_url=base_url)
+                if secret_bundle.get("user_agent"):
+                    kwargs["user_agent"] = str(secret_bundle["user_agent"])
+            context = await browser.new_context(**kwargs)
+            await context.route("**/*", _ssrf_route_guard)
+
+            orig_close = context.close
+
+            async def _guarded_close() -> None:
+                try:
+                    await orig_close()
+                finally:
+                    self._get_sem().release()
+
+            context.close = _guarded_close  # type: ignore[method-assign]
+            return context
+        except Exception:
+            self._get_sem().release()
+            raise
 
     async def inspect_page(
         self,
@@ -85,11 +125,16 @@ class BrowserPool:
         base_url: str | None = None,
         wait_until: str = "domcontentloaded",
     ) -> tuple[BrowserContext, Page]:
-        """Open a URL in an isolated context and return (context, page)."""
+        """Validate URL against SSRF, open an isolated context, and navigate to URL."""
+        validate_outbound_url(url)
         context = await self.open_context(secret_bundle=secret_bundle, base_url=base_url or url)
-        page = await context.new_page()
-        await page.goto(url, wait_until=wait_until, timeout=25000)
-        return context, page
+        try:
+            page = await context.new_page()
+            await page.goto(url, wait_until=wait_until, timeout=25000)
+            return context, page
+        except Exception:
+            await context.close()
+            raise
 
     async def close(self) -> None:
         async with self._lock:

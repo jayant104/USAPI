@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
 import hashlib
 import secrets
 import sys
@@ -12,6 +13,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import DATA_DIR, get_settings
+from app.core.ratelimit import check_rate_limit
 from app.db.models import ApiKey, utcnow
 from app.db.session import get_db
 
@@ -89,8 +91,17 @@ async def require_api_key(
             detail="Invalid or revoked API key.",
         )
 
-    api_key.last_used_at = utcnow()
-    await db.commit()
+    check_rate_limit(api_key.id, api_key.rate_limit_rpm)
+
+    now = utcnow()
+    last_used = api_key.last_used_at
+    if last_used is not None and last_used.tzinfo is None:
+        now_cmp = now.replace(tzinfo=None)
+    else:
+        now_cmp = now
+    if last_used is None or (now_cmp - last_used) > timedelta(seconds=60):
+        api_key.last_used_at = now
+        await db.commit()
     return api_key
 
 
