@@ -107,6 +107,26 @@ input {
   color: #ffffff;
 }
 
+.btn.success {
+  background: #16a34a;
+  color: #ffffff;
+}
+
+.conn-pill {
+  font-size: 11px;
+  color: #38bdf8;
+  background: #082f49;
+  border: 1px solid #0369a1;
+  border-radius: 6px;
+  padding: 5px 8px;
+}
+
+.settings-box summary {
+  font-size: 11px;
+  color: #94a3b8;
+  cursor: pointer;
+}
+
 .btn.secondary {
   background: #334155;
   color: #f1f5f9;

@@ -13,12 +13,15 @@
       <span id="site-domain" class="badge">Loading...</span>
     </header>
 
-    <section class="card">
+    <div id="conn-pill" class="conn-pill">Checking local USAPI...</div>
+
+    <details class="card settings-box">
+      <summary>Connection Settings (Auto-configured)</summary>
       <label for="server-url">USAPI Server URL</label>
       <input id="server-url" type="text" placeholder="http://localhost:8000" />
       <label for="api-key">API Key</label>
       <input id="api-key" type="password" placeholder="usapi_live_..." />
-    </section>
+    </details>
 
     <section class="card stats">
       <div>
@@ -32,8 +35,9 @@
     </section>
 
     <div class="actions">
-      <button id="toggle-rec" class="btn secondary">Start Recording APIs</button>
-      <button id="push-usapi" class="btn primary">Generate USAPI (1-Click)</button>
+      <button id="toggle-rec" class="btn secondary">1. Start Recording APIs</button>
+      <button id="push-usapi" class="btn primary">2. Generate API (1-Click)</button>
+      <button id="copy-ai" class="btn success hidden">3. Copy Prompt &amp; Key for AI Agent</button>
       <button id="download-json" class="btn ghost">Download Blueprint JSON</button>
     </div>
 

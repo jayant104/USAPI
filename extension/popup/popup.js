@@ -1,19 +1,40 @@
 const serverUrlInput = document.getElementById("server-url");
 const apiKeyInput = document.getElementById("api-key");
 const siteDomainEl = document.getElementById("site-domain");
+const connPillEl = document.getElementById("conn-pill");
 const apiCountEl = document.getElementById("api-count");
 const recStatusEl = document.getElementById("rec-status");
 const toggleRecBtn = document.getElementById("toggle-rec");
 const pushBtn = document.getElementById("push-usapi");
+const copyAiBtn = document.getElementById("copy-ai");
 const downloadBtn = document.getElementById("download-json");
 const outputEl = document.getElementById("output");
 
 let activeTab = null;
 let isRecording = false;
+let lastAiPrompt = "";
 
 function showOutput(text) {
   outputEl.textContent = text;
   outputEl.classList.remove("hidden");
+}
+
+async function autoConnectLocal(serverUrl) {
+  try {
+    const res = await fetch(`${serverUrl}/v1/local/bootstrap`);
+    if (res.ok) {
+      const data = await res.json();
+      if (!apiKeyInput.value && data.api_key) {
+        apiKeyInput.value = data.api_key;
+        chrome.storage.local.set({ usapiServerUrl: serverUrl, usapiApiKey: data.api_key });
+      }
+      connPillEl.textContent = "Connected to local USAPI (Auto-ready)";
+      return;
+    }
+  } catch {}
+  connPillEl.textContent = apiKeyInput.value
+    ? "API Key saved — ready"
+    : "Start local USAPI or paste API Key below";
 }
 
 async function refreshStatus() {
@@ -26,7 +47,7 @@ async function refreshStatus() {
   apiCountEl.textContent = String(res?.apiCount || 0);
   recStatusEl.textContent = isRecording ? "Recording" : "Idle";
   recStatusEl.className = `stat-value ${isRecording ? "recording" : "idle"}`;
-  toggleRecBtn.textContent = isRecording ? "Stop Recording" : "Start Recording APIs";
+  toggleRecBtn.textContent = isRecording ? "Stop Recording" : "1. Start Recording APIs";
 }
 
 async function init() {
@@ -39,9 +60,11 @@ async function init() {
   }
 
   const saved = await chrome.storage.local.get(["usapiServerUrl", "usapiApiKey"]);
-  serverUrlInput.value = saved.usapiServerUrl || "http://localhost:8000";
+  const serverUrl = (saved.usapiServerUrl || "http://localhost:8000").replace(/\/+$/, "");
+  serverUrlInput.value = serverUrl;
   apiKeyInput.value = saved.usapiApiKey || "";
 
+  await autoConnectLocal(serverUrl);
   await refreshStatus();
 }
 
@@ -72,12 +95,12 @@ pushBtn.addEventListener("click", async () => {
   const serverUrl = (serverUrlInput.value || "http://localhost:8000").replace(/\/+$/, "");
   const apiKey = apiKeyInput.value.trim();
   if (!apiKey) {
-    showOutput("Error: Enter your USAPI API Key first.");
+    showOutput("Error: Start local USAPI server or enter API Key in Settings.");
     return;
   }
 
   chrome.storage.local.set({ usapiServerUrl: serverUrl, usapiApiKey: apiKey });
-  showOutput("Packaging session, APIs, and semantic DOM map...");
+  showOutput("Building fast API & semantic map...");
 
   const built = await chrome.runtime.sendMessage({
     type: "USAPI_BUILD_PACKAGE",
@@ -98,12 +121,32 @@ pushBtn.addEventListener("click", async () => {
       showOutput(`Import failed (${resp.status}): ${data.detail || JSON.stringify(data)}`);
       return;
     }
-    showOutput(
-      `Ready! Site: ${data.website.slug} | Operations: ${data.operations_compiled} | OpenAPI: ${serverUrl}${data.openapi_url}`
-    );
+
+    const slug = data.website.slug;
+    const opsList = (data.operations || []).join(", ") || "(semantic DOM inspection ready)";
+    lastAiPrompt = [
+      `Use USAPI at ${serverUrl} to interact with ${data.website.domain} (slug: ${slug}).`,
+      `API Key: ${apiKey}`,
+      `MCP Endpoint: ${serverUrl}/mcp`,
+      `OpenAPI Spec: ${serverUrl}${data.openapi_url}`,
+      `Operations: ${opsList}`,
+      `Semantic Map: GET ${serverUrl}/v1/site/${slug}/operations`,
+    ].join("\n");
+
+    copyAiBtn.classList.remove("hidden");
+    showOutput(`Ready! ${data.operations_compiled} APIs compiled for ${slug}. Click button #3 to copy for your AI Agent.`);
   } catch (err) {
     showOutput(`Connection failed: ${err.message}`);
   }
+});
+
+copyAiBtn.addEventListener("click", async () => {
+  if (!lastAiPrompt) return;
+  await navigator.clipboard.writeText(lastAiPrompt);
+  copyAiBtn.textContent = "Copied! Paste into your AI Agent";
+  setTimeout(() => {
+    copyAiBtn.textContent = "3. Copy Prompt & Key for AI Agent";
+  }, 2500);
 });
 
 downloadBtn.addEventListener("click", async () => {

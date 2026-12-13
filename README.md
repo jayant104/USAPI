@@ -1,41 +1,33 @@
 # USAPI — Universal Session-to-API Platform
 
-**One Gateway. Any Website. Fast AI-Ready APIs.**
+**Give this GitHub repo link to any AI Agent → Install in 1 step → Capture any website with the Chrome Extension → Run super-fast APIs.**
 
-USAPI turns authorized browser sessions and captured network traffic into fast, structured REST APIs and MCP tools for AI agents and automations — complete with AES-256-GCM encrypted session storage, a Chrome Extension auto-recorder, and a live CDP Human Verification Center.
+---
 
-## Quick Start
+## 3 Simple Steps to Use USAPI
 
-### Option 1: One-Command Local Setup
-- **Windows (PowerShell):** `.\setup.ps1`
-- **Linux / macOS:** `chmod +x install.sh && ./install.sh`
+### Step 1: Give this Repo to Your AI Agent
+Paste this repo URL (`https://github.com/jayant104/USAPI`) into any AI Agent (Antigravity, Claude, Cursor, etc.) and say:
+> *"Clone, install, and start USAPI from this repo, then tell me the `extension/` folder path."*
 
-Start the backend:
-```bash
-cd backend
-uvicorn app.main:app --host 0.0.0.0 --port 8000
-```
-On first boot, an initial Admin API Key is generated in `backend/data/.admin.key`.
+*(Or run `.\setup.ps1` on Windows / `./install.sh` on Linux/macOS / `docker compose up --build`.)*
 
-### Option 2: Docker Compose (Backend + Frontend + Postgres + Redis)
-```bash
-docker compose up --build
-```
-- Backend API & Swagger Docs: `http://localhost:8000/docs`
-- Control Panel Dashboard: `http://localhost:3000`
-
-### Option 3: Load Chrome Extension (Auto-API Recorder)
+### Step 2: Load the Chrome Extension (Once)
 1. Open `chrome://extensions` in Chrome or Edge.
-2. Enable **Developer mode**.
-3. Click **Load unpacked** and select the `extension/` folder.
-4. Visit any website, click **Start Recording APIs**, browse normally, then click **Generate USAPI (1-Click)**.
+2. Turn **Developer mode** ON.
+3. Click **Load unpacked** → select the `extension/` folder.
+4. The extension **auto-connects** to your local USAPI server (`http://localhost:8000`) with zero manual key setup!
 
-## AI Agent Integration (MCP & OpenAPI)
-- **MCP Endpoint:** `POST http://localhost:8000/mcp` (JSON-RPC 2.0 `initialize`, `tools/list`, `tools/call`)
+### Step 3: Capture Any Website & Give to AI Agent
+1. Open any website where you are logged in.
+2. Click the **USAPI** extension icon → **1. Start Recording APIs**.
+3. Click/browse normally for a few seconds → click **2. Generate API (1-Click)**.
+4. Click **3. Copy Prompt & Key for AI Agent** and paste it into your AI Agent — your AI agent now interacts with that website at **HTTP speed (~50-400ms)** via REST or MCP!
+
+---
+
+## AI Agent Integration
+- **MCP Endpoint:** `POST http://localhost:8000/mcp`
 - **Per-Site OpenAPI Spec:** `GET http://localhost:8000/v1/site/{slug}/openapi.json`
-- **Live Verification Center:** `GET http://localhost:8000/verify/{token}`
-
-## Repository Structure
-- `backend/` — FastAPI gateway, AES-256-GCM vault, `curl_cffi` HTTP engine, Playwright pool, CDP verification, MCP server
-- `extension/` — Chrome/Edge Manifest V3 extension (Session + Network API + Semantic DOM Map recorder)
-- `frontend/` — Next.js Control Panel Dashboard
+- **Live Verification Center (CAPTCHA/OTP):** `GET http://localhost:8000/verify/{token}`
+- **Control Panel Dashboard:** `http://localhost:3000` (`cd frontend && npm install && npm run dev`)
