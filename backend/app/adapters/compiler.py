@@ -38,7 +38,12 @@ def compile_adapter_yaml(
         url = str(item.get("url", "")).strip()
         if not url:
             continue
-        op_name = _make_op_name(method, url, used_names)
+        explicit_name = str(item.get("name", "")).strip()
+        if explicit_name and explicit_name not in used_names:
+            op_name = explicit_name
+            used_names.add(op_name)
+        else:
+            op_name = _make_op_name(method, url, used_names)
         operations.append(
             {
                 "name": op_name,

@@ -64,13 +64,16 @@ async def mcp_endpoint(
                 "inputSchema": {
                     "type": "object",
                     "properties": {
-                        "action": {"type": "string", "enum": ["extract", "research_batch", "interact", "upload", "download", "api"]},
+                        "action": {"type": "string", "enum": ["extract", "research_batch", "interact", "upload", "download", "api", "auto"]},
                         "website": {"type": "string"},
+                        "goal": {"type": "string"},
                         "url": {"type": "string"},
                         "urls": {"type": "array", "items": {"type": "string"}},
                         "fields": {"type": "array", "items": {"type": "string"}},
                         "steps": {"type": "array", "items": {"type": "object"}},
+                        "pre_steps": {"type": "array", "items": {"type": "object"}},
                         "file_path": {"type": "string"},
+                        "file_chooser_trigger": {"type": "string"},
                         "target": {"type": "string"},
                         "operation": {"type": "string"},
                         "query": {"type": "object"},

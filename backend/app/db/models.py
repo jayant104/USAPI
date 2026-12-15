@@ -141,3 +141,20 @@ class VerificationJob(Base):
     target_url: Mapped[str] = mapped_column(String(1000))
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class SiteSkill(Base):
+    """Learned reusable action playbook for a website goal (Self-Healing Skill Memory)."""
+
+    __tablename__ = "site_skills"
+
+    id: Mapped[str] = mapped_column(String(40), primary_key=True, default=lambda: new_id("skl"))
+    website_id: Mapped[str] = mapped_column(ForeignKey("websites.id", ondelete="CASCADE"), index=True)
+    goal: Mapped[str] = mapped_column(String(200), index=True)
+    action_type: Mapped[str] = mapped_column(String(32), default="interact")
+    url: Mapped[str | None] = mapped_column(String(1000), nullable=True)
+    steps_json: Mapped[str] = mapped_column(Text, default="[]")
+    success_count: Mapped[int] = mapped_column(Integer, default=1)
+    fail_count: Mapped[int] = mapped_column(Integer, default=0)
+    last_used_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

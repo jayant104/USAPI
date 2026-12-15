@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import re
 import time
 from typing import Annotated, Any, Literal
 
@@ -10,7 +12,8 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.adapters.executor import find_operation, run_adapter_operation
+from app.adapters.executor import find_operation, list_operations, run_adapter_operation
+from app.adapters.skills import find_skill, upsert_skill
 from app.core.security import check_website_permission, require_api_key
 from app.core.vault import get_vault
 from app.db.models import (
@@ -19,10 +22,13 @@ from app.db.models import (
     EncryptedCredential,
     RequestLog,
     SessionRecord,
+    SiteSkill,
     Website,
 )
 from app.db.session import get_db
+from app.engines.browser_engine import browser_pool
 from app.engines.http_engine import http_engine
+from app.engines.inspector_engine import extract_semantic_map
 from app.engines.verification_engine import build_verification_payload, create_verification_job
 from app.engines.web_engine import (
     download_file,
@@ -36,20 +42,24 @@ router = APIRouter(tags=["universal-web"])
 
 
 class UniversalWebRequest(BaseModel):
-    action: Literal["extract", "research_batch", "interact", "upload", "download", "api"]
+    action: Literal["extract", "research_batch", "interact", "upload", "download", "api", "auto"]
     website: str | None = None
+    goal: str | None = None
     url: str | None = None
     urls: list[str] = Field(default_factory=list, max_length=50)
     fields: list[str] = Field(default_factory=lambda: ["title", "phones", "emails", "links", "text"])
     steps: list[dict[str, Any]] = Field(default_factory=list, max_length=25)
+    pre_steps: list[dict[str, Any]] = Field(default_factory=list, max_length=15)
     file_path: str | None = None
     target: str | None = None
+    file_chooser_trigger: str | None = None
     submit_selector: str | None = None
     filename: str | None = None
     operation: str | None = None
     query: dict[str, Any] = Field(default_factory=dict)
     body: Any | None = None
     wait_ms: int = Field(default=3000, ge=200, le=30000)
+    save_skill: bool = True
 
 
 async def _load_site_context(
@@ -170,6 +180,8 @@ async def execute_universal_web(
                 target_selector=payload.target,
                 submit_selector=payload.submit_selector,
                 wait_ms=payload.wait_ms,
+                pre_steps=payload.pre_steps,
+                file_chooser_trigger=payload.file_chooser_trigger,
             )
         except FileNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc))
@@ -191,12 +203,104 @@ async def execute_universal_web(
             secret_bundle=bundle,
             base_url=website.base_url if website else target_url,
         )
+        ver_payload = None
+        if inter.get("status") == "verification_required" and website and session_record:
+            session_record.status = "verification_required"
+            job = await create_verification_job(db, website.id, session_record.id, target_url)
+            ver_payload = build_verification_payload(job)
+        elif inter["success"] and payload.save_skill and payload.goal and website:
+            await upsert_skill(db, website.id, payload.goal, "interact", target_url, payload.steps)
         return {
             "success": inter["success"],
             "action": "interact",
             "engine": "browser",
             "latency_ms": inter["latency_ms"],
             "data": inter,
+            "verification": ver_payload,
+        }
+
+    if payload.action == "auto":
+        if not payload.goal:
+            raise HTTPException(status_code=400, detail="Provide 'goal' for auto action.")
+        # 1. Try cached SiteSkill first
+        if website:
+            skill = await find_skill(db, website.id, payload.goal)
+            if skill:
+                skill_url = target_url or skill.url or website.base_url
+                skill_steps = json.loads(skill.steps_json)
+                inter = await interact_steps(
+                    url=skill_url,
+                    steps=skill_steps,
+                    secret_bundle=bundle,
+                    base_url=website.base_url,
+                )
+                if inter["success"]:
+                    skill.success_count += 1
+                    await db.commit()
+                    return {
+                        "success": True,
+                        "action": "auto",
+                        "engine": "skill_cache",
+                        "skill_id": skill.id,
+                        "latency_ms": inter["latency_ms"],
+                        "data": inter,
+                        "verification": None,
+                    }
+                skill.fail_count += 1
+                await db.commit()
+                ver_payload = None
+                if inter.get("status") == "verification_required" and session_record:
+                    session_record.status = "verification_required"
+                    job = await create_verification_job(db, website.id, session_record.id, skill_url)
+                    ver_payload = build_verification_payload(job)
+                return {
+                    "success": False,
+                    "action": "auto",
+                    "engine": "skill_cache",
+                    "skill_id": skill.id,
+                    "latency_ms": inter["latency_ms"],
+                    "data": inter,
+                    "verification": ver_payload,
+                }
+
+        # 2. Try matching compiled XHR API operation
+        if website and adapter:
+            goal_tokens = {t for t in re.findall(r"[a-z0-9]{3,}", payload.goal.lower())}
+            for op in list_operations(adapter.yaml_spec):
+                op_tokens = {t for t in re.findall(r"[a-z0-9]{3,}", op["name"].lower())}
+                if goal_tokens & op_tokens:
+                    res = await run_adapter_operation(
+                        op=op,
+                        secret_bundle=bundle or {},
+                        query_overrides=payload.query,
+                        body_overrides=payload.body,
+                    )
+                    return {
+                        "success": res.classification == "ok",
+                        "action": "auto",
+                        "engine": "http_adapter",
+                        "operation": op["name"],
+                        "latency_ms": res.latency_ms,
+                        "data": res.json_data if res.json_data is not None else res.body_text[:4000],
+                        "verification": None,
+                    }
+
+        # 3. Fallback: inspect page with Tier 2 Semantic DOM Map (no VLM needed)
+        if not target_url:
+            raise HTTPException(status_code=400, detail="Provide 'url' or 'website' for auto discovery.")
+        context, page = await browser_pool.inspect_page(
+            url=target_url, secret_bundle=bundle, base_url=website.base_url if website else target_url
+        )
+        try:
+            smap = await extract_semantic_map(page)
+        finally:
+            await context.close()
+        return {
+            "success": False,
+            "action": "auto",
+            "engine": "semantic_inspect",
+            "latency_ms": 0,
+            "data": {"status": "needs_replan", "semantic_map": smap},
             "verification": None,
         }
 
@@ -231,3 +335,48 @@ async def universal_web_endpoint(
     api_key: Annotated[ApiKey, Depends(require_api_key)],
 ) -> dict[str, Any]:
     return await execute_universal_web(payload, db, api_key)
+
+
+class SaveSkillRequest(BaseModel):
+    website: str
+    goal: str = Field(min_length=2, max_length=200)
+    action_type: str = "interact"
+    url: str | None = None
+    steps: list[dict[str, Any]] = Field(default_factory=list, max_length=25)
+
+
+@router.get("/v1/skills")
+async def list_skills(
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _: Annotated[ApiKey, Depends(require_api_key)],
+    website: str | None = None,
+) -> list[dict[str, Any]]:
+    stmt = select(SiteSkill, Website.slug).join(Website, SiteSkill.website_id == Website.id)
+    if website:
+        stmt = stmt.where(Website.slug == website)
+    rows = (await db.execute(stmt.order_by(SiteSkill.success_count.desc()))).all()
+    return [
+        {
+            "id": sk.id,
+            "website": slug,
+            "goal": sk.goal,
+            "action_type": sk.action_type,
+            "url": sk.url,
+            "steps": json.loads(sk.steps_json),
+            "success_count": sk.success_count,
+            "fail_count": sk.fail_count,
+        }
+        for sk, slug in rows
+    ]
+
+
+@router.post("/v1/skills", status_code=201)
+async def save_skill_endpoint(
+    payload: SaveSkillRequest,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    api_key: Annotated[ApiKey, Depends(require_api_key)],
+) -> dict[str, Any]:
+    website, _, _, _ = await _load_site_context(db, api_key, payload.website)
+    assert website is not None
+    skill = await upsert_skill(db, website.id, payload.goal, payload.action_type, payload.url, payload.steps)
+    return {"id": skill.id, "website": website.slug, "goal": skill.goal, "success_count": skill.success_count}

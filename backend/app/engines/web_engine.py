@@ -16,7 +16,9 @@ from fastapi import HTTPException
 from app.core.config import DATA_DIR
 from app.core.ssrf import validate_outbound_url
 from app.engines.browser_engine import browser_pool
+from app.engines.guard import detect_interruption, dismiss_popups
 from app.engines.http_engine import filter_cookies_for_url, http_engine
+from app.engines.inspector_engine import extract_semantic_map
 
 EMAIL_RE = re.compile(r"[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}")
 # Strict phone pattern: requires country code (+), parentheses, or hyphenated/grouped digits; avoids decimals.
@@ -219,6 +221,49 @@ def _extract_clean_result_links(
     return deduped[:10]
 
 
+async def _run_single_step(page: Any, step: dict[str, Any]) -> dict[str, Any] | None:
+    stype = str(step.get("type", "")).lower()
+    target = str(step.get("target", ""))
+    if stype == "goto":
+        target_url = str(step.get("url", target))
+        validate_outbound_url(target_url)
+        await page.goto(target_url, wait_until="domcontentloaded", timeout=15000)
+    elif stype == "fill":
+        loc = (
+            page.locator(target)
+            if target.startswith(("#", ".", "["))
+            else page.get_by_placeholder(target).or_(page.get_by_label(target)).or_(page.get_by_role("searchbox"))
+        )
+        await loc.first.fill(str(step.get("value", "")), timeout=8000)
+    elif stype == "click":
+        loc = (
+            page.locator(target)
+            if target.startswith(("#", ".", "["))
+            else page.get_by_role("button", name=target).or_(page.get_by_text(target))
+        )
+        await loc.first.click(timeout=8000)
+    elif stype == "press":
+        await page.keyboard.press(str(step.get("key", "Enter")))
+    elif stype == "scroll":
+        count = int(step.get("count", 5))
+        scroll_target = str(step.get("target", ""))
+        for _ in range(count):
+            if scroll_target:
+                await page.evaluate(
+                    "(sel) => { const el = document.querySelector(sel); if (el) el.scrollBy(0, 800); else window.scrollBy(0, 800); }",
+                    scroll_target,
+                )
+            else:
+                await page.evaluate("() => window.scrollBy(0, 800)")
+            await page.wait_for_timeout(int(step.get("delay_ms", 600)))
+    elif stype == "wait":
+        await page.wait_for_timeout(int(step.get("ms", 1000)))
+    elif stype == "extract":
+        html = await page.content()
+        return extract_from_html(html, page.url, fields=step.get("fields"))
+    return None
+
+
 async def upload_and_get_links(
     url: str,
     file_path: str,
@@ -227,8 +272,10 @@ async def upload_and_get_links(
     target_selector: str | None = None,
     submit_selector: str | None = None,
     wait_ms: int = 5000,
+    pre_steps: list[dict[str, Any]] | None = None,
+    file_chooser_trigger: str | None = None,
 ) -> dict[str, Any]:
-    """Upload a local file via Playwright and return clean generated result links."""
+    """Upload a local file (supports pre_steps, file_chooser, smart wait-until-enabled) and return clean links."""
     local_file = Path(file_path)
     if not local_file.exists():
         raise FileNotFoundError(f"File not found: {file_path}")
@@ -253,30 +300,63 @@ async def upload_and_get_links(
 
         page.on("response", lambda r: asyncio.create_task(_on_response(r)))
 
+        for pstep in pre_steps or []:
+            await _run_single_step(page, pstep)
+
         before_hrefs: set[str] = set(
             await page.evaluate("() => Array.from(document.querySelectorAll('a[href]')).map(a => a.href)")
         )
 
-        file_input = page.locator(target_selector or 'input[type="file"]')
-        if await file_input.count() == 0:
-            return {
-                "success": False,
-                "latency_ms": int((time.perf_counter() - started) * 1000),
-                "error": "No file input (<input type='file'>) found on this page.",
-                "primary_link": None,
-                "result_links": [],
-            }
+        if file_chooser_trigger:
+            trigger_loc = (
+                page.locator(file_chooser_trigger)
+                if file_chooser_trigger.startswith(("#", ".", "["))
+                else page.get_by_text(file_chooser_trigger, exact=False)
+            )
+            async with page.expect_file_chooser(timeout=10000) as fc_info:
+                await trigger_loc.first.click(timeout=8000)
+            fc = await fc_info.value
+            await fc.set_files(str(local_file))
+        else:
+            file_input = page.locator(target_selector or 'input[type="file"]')
+            if await file_input.count() > 0:
+                await file_input.first.set_input_files(str(local_file), timeout=10000)
+            else:
+                fallback = page.get_by_text("select from your computer", exact=False).or_(
+                    page.get_by_role("button", name="Upload")
+                )
+                if await fallback.count() == 0:
+                    return {
+                        "success": False,
+                        "latency_ms": int((time.perf_counter() - started) * 1000),
+                        "error": "No file input (<input type='file'>) or upload trigger found on this page.",
+                        "primary_link": None,
+                        "result_links": [],
+                    }
+                async with page.expect_file_chooser(timeout=10000) as fc_info:
+                    await fallback.first.click(timeout=8000)
+                fc = await fc_info.value
+                await fc.set_files(str(local_file))
 
-        await file_input.first.set_input_files(str(local_file), timeout=10000)
-
+        # Smart wait-until-enabled for submit button
+        submit_loc = None
         if submit_selector:
-            await page.locator(submit_selector).first.click(timeout=5000)
+            submit_loc = page.locator(submit_selector).last
         else:
             auto_submit = page.locator(
                 'button[type="submit"], input[type="submit"], button:has-text("Upload"), button:has-text("Submit")'
             )
             if await auto_submit.count() > 0 and await auto_submit.first.is_visible():
-                await auto_submit.first.click(timeout=5000)
+                submit_loc = auto_submit.first
+
+        if submit_loc is not None:
+            for _ in range(20):
+                dis = await submit_loc.get_attribute("disabled")
+                aria_dis = await submit_loc.get_attribute("aria-disabled")
+                if dis is None and aria_dis != "true":
+                    break
+                await page.wait_for_timeout(500)
+            await submit_loc.click(timeout=8000)
 
         # Poll for generated share link so we return immediately once ready
         origin_host = urlparse(page.url).netloc
@@ -333,54 +413,55 @@ async def interact_steps(
     secret_bundle: dict[str, Any] | None = None,
     base_url: str | None = None,
 ) -> dict[str, Any]:
-    """Execute multi-step browser actions (fill, click, press, wait, extract) in one session."""
+    """Execute multi-step browser actions with Self-Healing Guard (popups, CAPTCHA, replan)."""
     started = time.perf_counter()
     context = None
     extracted: dict[str, Any] = {}
+    popups_dismissed = 0
     try:
         context, page = await browser_pool.inspect_page(
             url=url, secret_bundle=secret_bundle, base_url=base_url or url
         )
         for step in steps:
-            stype = str(step.get("type", "")).lower()
-            target = str(step.get("target", ""))
-            if stype == "goto":
-                await page.goto(str(step.get("url", target)), wait_until="domcontentloaded", timeout=15000)
-            elif stype == "fill":
-                loc = (
-                    page.locator(target)
-                    if target.startswith(("#", ".", "["))
-                    else page.get_by_placeholder(target)
-                    .or_(page.get_by_label(target))
-                    .or_(page.get_by_role("searchbox"))
-                )
-                await loc.first.fill(str(step.get("value", "")), timeout=8000)
-            elif stype == "click":
-                loc = (
-                    page.locator(target)
-                    if target.startswith(("#", ".", "["))
-                    else page.get_by_role("button", name=target).or_(page.get_by_text(target))
-                )
-                await loc.first.click(timeout=8000)
-            elif stype == "press":
-                await page.keyboard.press(str(step.get("key", "Enter")))
-            elif stype == "scroll":
-                count = int(step.get("count", 5))
-                scroll_target = str(step.get("target", ""))
-                for _ in range(count):
-                    if scroll_target:
-                        await page.evaluate(
-                            "(sel) => { const el = document.querySelector(sel); if (el) el.scrollBy(0, 800); else window.scrollBy(0, 800); }",
-                            scroll_target,
-                        )
-                    else:
-                        await page.evaluate("() => window.scrollBy(0, 800)")
-                    await page.wait_for_timeout(int(step.get("delay_ms", 600)))
-            elif stype == "wait":
-                await page.wait_for_timeout(int(step.get("ms", 1000)))
-            elif stype == "extract":
-                html = await page.content()
-                extracted = extract_from_html(html, page.url, fields=step.get("fields"))
+            try:
+                res = await _run_single_step(page, step)
+                if res is not None:
+                    extracted = res
+            except HTTPException:
+                raise
+            except Exception as step_err:
+                body_txt = await page.evaluate("() => document.body ? document.body.innerText : ''")
+                interruption = detect_interruption(body_txt, await page.title())
+                if interruption == "verification_required":
+                    return {
+                        "success": False,
+                        "status": "verification_required",
+                        "latency_ms": int((time.perf_counter() - started) * 1000),
+                        "final_url": page.url,
+                        "error": "Human verification (CAPTCHA/OTP/MFA) detected.",
+                        "extracted": extracted,
+                    }
+                if interruption == "waiting":
+                    await page.wait_for_timeout(4000)
+
+                # Attempt popup/overlay dismissal and retry the step once
+                popups_dismissed += await dismiss_popups(page)
+                try:
+                    res = await _run_single_step(page, step)
+                    if res is not None:
+                        extracted = res
+                except Exception:
+                    smap = await extract_semantic_map(page)
+                    return {
+                        "success": False,
+                        "status": "needs_replan",
+                        "latency_ms": int((time.perf_counter() - started) * 1000),
+                        "final_url": page.url,
+                        "popups_dismissed": popups_dismissed,
+                        "error": str(step_err),
+                        "semantic_map": smap,
+                        "extracted": extracted,
+                    }
 
         if not extracted:
             html = await page.content()
@@ -388,8 +469,10 @@ async def interact_steps(
 
         return {
             "success": True,
+            "status": "completed",
             "latency_ms": int((time.perf_counter() - started) * 1000),
             "final_url": page.url,
+            "popups_dismissed": popups_dismissed,
             "extracted": extracted,
         }
     except HTTPException:
@@ -397,6 +480,7 @@ async def interact_steps(
     except Exception as exc:
         return {
             "success": False,
+            "status": "error",
             "latency_ms": int((time.perf_counter() - started) * 1000),
             "final_url": "",
             "error": str(exc),
