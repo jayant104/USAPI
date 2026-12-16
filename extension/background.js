@@ -277,6 +277,14 @@ async function ensureVerifyEventSocket() {
     return;
   }
   const baseUrl = await getUsapiBaseUrl();
+  // Quietly verify backend is online before opening WebSocket to avoid red error spam when USAPI is stopped.
+  try {
+    const health = await fetch(`${baseUrl}/health`, { signal: AbortSignal.timeout(1500) });
+    if (!health.ok) return;
+  } catch {
+    return;
+  }
+
   const wsUrl = baseUrl.replace(/^http:/i, "ws:").replace(/^https:/i, "wss:") + "/v1/verifications/events";
   try {
     const ws = new WebSocket(wsUrl);
@@ -298,7 +306,7 @@ async function ensureVerifyEventSocket() {
     ws.onclose = () => {
       if (verifyWs === ws) verifyWs = null;
       if (reconnectTimer) clearTimeout(reconnectTimer);
-      reconnectTimer = setTimeout(ensureVerifyEventSocket, 3000);
+      reconnectTimer = setTimeout(ensureVerifyEventSocket, 5000);
     };
 
     ws.onerror = () => {
