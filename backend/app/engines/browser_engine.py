@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from typing import Any
 from urllib.parse import urlparse
 
@@ -74,6 +75,51 @@ class BrowserPool:
         self._browser: Browser | None = None
         self._lock = asyncio.Lock()
         self._sem: asyncio.Semaphore | None = None
+        self._parked: dict[str, dict[str, Any]] = {}
+
+    def park_page(
+        self,
+        token: str,
+        context: BrowserContext,
+        page: Page,
+        ttl_seconds: int = 300,
+        resume_state: dict[str, Any] | None = None,
+    ) -> None:
+        """Keep a live BrowserContext + Page parked for human-in-the-loop verification."""
+        self._parked[token] = {
+            "context": context,
+            "page": page,
+            "expires_at": time.monotonic() + max(30, ttl_seconds),
+            "resume_state": resume_state or {},
+        }
+
+    def get_parked(self, token: str) -> dict[str, Any] | None:
+        """Return a non-expired parked page entry without removing it."""
+        entry = self._parked.get(token)
+        if not entry:
+            return None
+        if time.monotonic() > entry["expires_at"]:
+            expired = self._parked.pop(token, None)
+            if expired:
+                asyncio.create_task(expired["context"].close())
+            return None
+        return entry
+
+    def pop_parked(self, token: str) -> dict[str, Any] | None:
+        """Remove and return a parked page entry."""
+        return self._parked.pop(token, None)
+
+    async def cleanup_expired_parked(self) -> None:
+        """Close any parked contexts whose verification TTL has elapsed."""
+        now = time.monotonic()
+        expired_tokens = [tok for tok, entry in self._parked.items() if now > entry["expires_at"]]
+        for tok in expired_tokens:
+            entry = self._parked.pop(tok, None)
+            if entry:
+                try:
+                    await entry["context"].close()
+                except Exception:
+                    pass
 
     def _get_sem(self) -> asyncio.Semaphore:
         if self._sem is None:
@@ -96,7 +142,7 @@ class BrowserPool:
         await self._get_sem().acquire()
         try:
             browser = await self._ensure_browser()
-            kwargs: dict[str, Any] = {}
+            kwargs: dict[str, Any] = {"viewport": {"width": 1280, "height": 800}}
             if secret_bundle:
                 kwargs["storage_state"] = build_storage_state(secret_bundle, base_url=base_url)
                 if secret_bundle.get("user_agent"):
@@ -137,6 +183,13 @@ class BrowserPool:
             raise
 
     async def close(self) -> None:
+        for tok in list(self._parked.keys()):
+            entry = self._parked.pop(tok, None)
+            if entry:
+                try:
+                    await entry["context"].close()
+                except Exception:
+                    pass
         async with self._lock:
             if self._browser is not None:
                 await self._browser.close()

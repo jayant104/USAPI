@@ -16,7 +16,7 @@ from fastapi import HTTPException
 from app.core.config import DATA_DIR
 from app.core.ssrf import validate_outbound_url
 from app.engines.browser_engine import browser_pool
-from app.engines.guard import detect_interruption, dismiss_popups
+from app.engines.guard import detect_interruption, dismiss_popups, inspect_page_interruption
 from app.engines.http_engine import filter_cookies_for_url, http_engine
 from app.engines.inspector_engine import extract_semantic_map
 
@@ -274,6 +274,7 @@ async def upload_and_get_links(
     wait_ms: int = 5000,
     pre_steps: list[dict[str, Any]] | None = None,
     file_chooser_trigger: str | None = None,
+    park_on_verification: bool = False,
 ) -> dict[str, Any]:
     """Upload a local file (supports pre_steps, file_chooser, smart wait-until-enabled) and return clean links."""
     local_file = Path(file_path)
@@ -282,10 +283,27 @@ async def upload_and_get_links(
 
     started = time.perf_counter()
     context = None
+    parked = False
     try:
         context, page = await browser_pool.inspect_page(
             url=url, secret_bundle=secret_bundle, base_url=base_url or url
         )
+        status, kind = await inspect_page_interruption(page)
+        if status == "verification_required":
+            res_dict: dict[str, Any] = {
+                "success": False,
+                "status": "verification_required",
+                "verification_kind": kind,
+                "latency_ms": int((time.perf_counter() - started) * 1000),
+                "final_url": page.url,
+                "error": f"Human verification ({kind}) required before upload.",
+                "primary_link": None,
+                "result_links": [],
+            }
+            if park_on_verification:
+                parked = True
+                res_dict["_parked"] = (context, page, [])
+            return res_dict
         network_links: list[str] = []
 
         async def _on_response(resp: Any) -> None:
@@ -302,6 +320,22 @@ async def upload_and_get_links(
 
         for pstep in pre_steps or []:
             await _run_single_step(page, pstep)
+            status, kind = await inspect_page_interruption(page)
+            if status == "verification_required":
+                res_dict = {
+                    "success": False,
+                    "status": "verification_required",
+                    "verification_kind": kind,
+                    "latency_ms": int((time.perf_counter() - started) * 1000),
+                    "final_url": page.url,
+                    "error": f"Human verification ({kind}) required during upload.",
+                    "primary_link": None,
+                    "result_links": [],
+                }
+                if park_on_verification:
+                    parked = True
+                    res_dict["_parked"] = (context, page, [])
+                return res_dict
 
         before_hrefs: set[str] = set(
             await page.evaluate("() => Array.from(document.querySelectorAll('a[href]')).map(a => a.href)")
@@ -395,6 +429,26 @@ async def upload_and_get_links(
     except HTTPException:
         raise
     except Exception as exc:
+        if context is not None:
+            try:
+                status, kind = await inspect_page_interruption(page)
+                if status == "verification_required":
+                    res_dict = {
+                        "success": False,
+                        "status": "verification_required",
+                        "verification_kind": kind,
+                        "latency_ms": int((time.perf_counter() - started) * 1000),
+                        "final_url": page.url,
+                        "error": f"Human verification ({kind}) required.",
+                        "primary_link": None,
+                        "result_links": [],
+                    }
+                    if park_on_verification:
+                        parked = True
+                        res_dict["_parked"] = (context, page, [])
+                    return res_dict
+            except Exception:
+                pass
         return {
             "success": False,
             "latency_ms": int((time.perf_counter() - started) * 1000),
@@ -403,7 +457,7 @@ async def upload_and_get_links(
             "result_links": [],
         }
     finally:
-        if context is not None:
+        if context is not None and not parked:
             await context.close()
 
 
@@ -412,35 +466,76 @@ async def interact_steps(
     steps: list[dict[str, Any]],
     secret_bundle: dict[str, Any] | None = None,
     base_url: str | None = None,
+    park_on_verification: bool = False,
+    resume_existing: tuple[Any, Any, list[dict[str, Any]]] | None = None,
 ) -> dict[str, Any]:
-    """Execute multi-step browser actions with Self-Healing Guard (popups, CAPTCHA, replan)."""
+    """Execute multi-step browser actions with Self-Healing Guard (popups, CAPTCHA/OTP/Login, replan)."""
     started = time.perf_counter()
     context = None
+    parked = False
     extracted: dict[str, Any] = {}
     popups_dismissed = 0
     try:
-        context, page = await browser_pool.inspect_page(
-            url=url, secret_bundle=secret_bundle, base_url=base_url or url
-        )
-        for step in steps:
+        if resume_existing is not None:
+            context, page, steps = resume_existing
+        else:
+            context, page = await browser_pool.inspect_page(
+                url=url, secret_bundle=secret_bundle, base_url=base_url or url
+            )
+            status, kind = await inspect_page_interruption(page)
+            if status == "verification_required":
+                res_dict: dict[str, Any] = {
+                    "success": False,
+                    "status": "verification_required",
+                    "verification_kind": kind,
+                    "latency_ms": int((time.perf_counter() - started) * 1000),
+                    "final_url": page.url,
+                    "error": f"Human verification ({kind}) required.",
+                    "extracted": extracted,
+                }
+                if park_on_verification:
+                    parked = True
+                    res_dict["_parked"] = (context, page, steps)
+                return res_dict
+
+        for idx, step in enumerate(steps):
             try:
                 res = await _run_single_step(page, step)
                 if res is not None:
                     extracted = res
+                status, kind = await inspect_page_interruption(page)
+                if status == "verification_required":
+                    res_dict = {
+                        "success": False,
+                        "status": "verification_required",
+                        "verification_kind": kind,
+                        "latency_ms": int((time.perf_counter() - started) * 1000),
+                        "final_url": page.url,
+                        "error": f"Human verification ({kind}) detected.",
+                        "extracted": extracted,
+                    }
+                    if park_on_verification:
+                        parked = True
+                        res_dict["_parked"] = (context, page, steps[idx + 1 :])
+                    return res_dict
             except HTTPException:
                 raise
             except Exception as step_err:
-                body_txt = await page.evaluate("() => document.body ? document.body.innerText : ''")
-                interruption = detect_interruption(body_txt, await page.title())
+                interruption, kind = await inspect_page_interruption(page)
                 if interruption == "verification_required":
-                    return {
+                    res_dict = {
                         "success": False,
                         "status": "verification_required",
+                        "verification_kind": kind,
                         "latency_ms": int((time.perf_counter() - started) * 1000),
                         "final_url": page.url,
-                        "error": "Human verification (CAPTCHA/OTP/MFA) detected.",
+                        "error": f"Human verification ({kind}) detected.",
                         "extracted": extracted,
                     }
+                    if park_on_verification:
+                        parked = True
+                        res_dict["_parked"] = (context, page, steps[idx:])
+                    return res_dict
                 if interruption == "waiting":
                     await page.wait_for_timeout(4000)
 
@@ -487,5 +582,5 @@ async def interact_steps(
             "extracted": extracted,
         }
     finally:
-        if context is not None:
+        if context is not None and not parked:
             await context.close()

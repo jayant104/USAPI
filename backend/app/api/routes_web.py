@@ -41,6 +41,49 @@ from app.engines.web_engine import (
 router = APIRouter(tags=["universal-web"])
 
 
+async def _park_if_needed(
+    db: AsyncSession,
+    res: dict[str, Any],
+    website: Website | None,
+    session_record: SessionRecord | None,
+    target_url: str,
+    action_name: str,
+) -> dict[str, Any] | None:
+    """Create a VerificationJob and park the live browser page when human verification is needed."""
+    parked_tuple = res.pop("_parked", None)
+    if res.get("status") != "verification_required" or not website or not session_record:
+        if parked_tuple:
+            try:
+                await parked_tuple[0].close()
+            except Exception:
+                pass
+        return None
+
+    session_record.status = "verification_required"
+    vtype = str(res.get("verification_kind") or "human_action")
+    job = await create_verification_job(
+        db,
+        website.id,
+        session_record.id,
+        res.get("final_url") or target_url,
+        verification_type=vtype,
+    )
+    if parked_tuple:
+        ctx, pg, remaining_steps = parked_tuple
+        browser_pool.park_page(
+            job.token,
+            ctx,
+            pg,
+            ttl_seconds=300,
+            resume_state={
+                "action": action_name,
+                "url": res.get("final_url") or target_url,
+                "remaining_steps": remaining_steps,
+            },
+        )
+    return build_verification_payload(job)
+
+
 class UniversalWebRequest(BaseModel):
     action: Literal["extract", "research_batch", "interact", "upload", "download", "api", "auto"]
     website: str | None = None
@@ -182,16 +225,18 @@ async def execute_universal_web(
                 wait_ms=payload.wait_ms,
                 pre_steps=payload.pre_steps,
                 file_chooser_trigger=payload.file_chooser_trigger,
+                park_on_verification=bool(website and session_record),
             )
         except FileNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc))
+        ver_payload = await _park_if_needed(db, up, website, session_record, target_url, "upload")
         return {
             "success": up["success"],
             "action": "upload",
             "engine": "browser",
             "latency_ms": up["latency_ms"],
             "data": up,
-            "verification": None,
+            "verification": ver_payload,
         }
 
     if payload.action == "interact":
@@ -202,13 +247,10 @@ async def execute_universal_web(
             steps=payload.steps,
             secret_bundle=bundle,
             base_url=website.base_url if website else target_url,
+            park_on_verification=bool(website and session_record),
         )
-        ver_payload = None
-        if inter.get("status") == "verification_required" and website and session_record:
-            session_record.status = "verification_required"
-            job = await create_verification_job(db, website.id, session_record.id, target_url)
-            ver_payload = build_verification_payload(job)
-        elif inter["success"] and payload.save_skill and payload.goal and website:
+        ver_payload = await _park_if_needed(db, inter, website, session_record, target_url, "interact")
+        if inter["success"] and payload.save_skill and payload.goal and website:
             await upsert_skill(db, website.id, payload.goal, "interact", target_url, payload.steps)
         return {
             "success": inter["success"],
@@ -233,6 +275,7 @@ async def execute_universal_web(
                     steps=skill_steps,
                     secret_bundle=bundle,
                     base_url=website.base_url,
+                    park_on_verification=bool(session_record),
                 )
                 if inter["success"]:
                     skill.success_count += 1
@@ -248,11 +291,7 @@ async def execute_universal_web(
                     }
                 skill.fail_count += 1
                 await db.commit()
-                ver_payload = None
-                if inter.get("status") == "verification_required" and session_record:
-                    session_record.status = "verification_required"
-                    job = await create_verification_job(db, website.id, session_record.id, skill_url)
-                    ver_payload = build_verification_payload(job)
+                ver_payload = await _park_if_needed(db, inter, website, session_record, skill_url, "interact")
                 return {
                     "success": False,
                     "action": "auto",
