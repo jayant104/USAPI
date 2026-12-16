@@ -10,6 +10,7 @@ from urllib.parse import urljoin, urlparse
 from curl_cffi.requests import AsyncSession
 
 from app.core.ssrf import validate_outbound_url
+from app.engines.guard import classify_http_challenge
 
 _MAX_REDIRECTS = 5
 
@@ -85,18 +86,14 @@ def _cookies_to_dict(cookies: list[dict[str, Any]]) -> dict[str, str]:
     return jar
 
 
-def classify_response(status_code: int, body_text: str) -> str:
-    """Classify HTTP response into USAPI execution states."""
-    if status_code in (401, 403):
-        lower = body_text.lower()
-        if any(marker in lower for marker in ("captcha", "verify", "challenge", "turnstile", "mfa", "otp")):
-            return "verification_required"
-        return "auth_expired"
-    if status_code == 429:
-        return "rate_limited"
-    if 200 <= status_code < 400:
-        return "ok"
-    return "error"
+def classify_response(
+    status_code: int,
+    body_text: str,
+    url: str = "",
+    headers: dict[str, str] | None = None,
+) -> str:
+    """Classify HTTP response into USAPI execution states using shared challenge rules."""
+    return classify_http_challenge(status_code=status_code, body_text=body_text, url=url, headers=headers)
 
 
 class FastHttpEngine:
@@ -172,7 +169,12 @@ class FastHttpEngine:
             body_text=body_text,
             json_data=json_data,
             latency_ms=latency_ms,
-            classification=classify_response(response.status_code, body_text),
+            classification=classify_response(
+                response.status_code,
+                body_text,
+                url=current_url,
+                headers=dict(response.headers),
+            ),
         )
 
     async def close(self) -> None:

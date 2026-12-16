@@ -49,11 +49,31 @@ _INTERACTIVE_SCRIPT = """
     if (items.length >= 120) break;
   }
 
+  const activeDialogs = Array.from(document.querySelectorAll('[role="dialog"], [aria-modal="true"], ytcp-auth-confirmation-dialog'))
+    .filter((d) => {
+      const r = d.getBoundingClientRect();
+      return r.width > 0 && r.height > 0;
+    })
+    .slice(0, 5)
+    .map((d) => (d.innerText || '').trim().replace(/\\s+/g, ' ').slice(0, 200));
+
+  const iframes = Array.from(document.querySelectorAll('iframe[src]'))
+    .map((f) => f.getAttribute('src') || '')
+    .filter(Boolean)
+    .slice(0, 15);
+
   return {
     title: document.title,
     url: window.location.href,
     element_count: items.length,
     elements: items,
+    active_dialogs: activeDialogs,
+    iframes,
+    signals: {
+      has_password: items.some((i) => i.type === 'password'),
+      has_otp: items.some((i) => (i.name || '').toLowerCase().includes('otp') || (i.selector || '').toLowerCase().includes('otp')),
+      has_dialogs: activeDialogs.length > 0,
+    },
   };
 }
 """

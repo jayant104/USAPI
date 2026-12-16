@@ -16,7 +16,12 @@ from fastapi import HTTPException
 from app.core.config import DATA_DIR
 from app.core.ssrf import validate_outbound_url
 from app.engines.browser_engine import browser_pool
-from app.engines.guard import detect_interruption, dismiss_popups, inspect_page_interruption
+from app.engines.guard import (
+    attach_network_watcher,
+    detect_interruption,
+    dismiss_popups,
+    inspect_page_interruption,
+)
 from app.engines.http_engine import filter_cookies_for_url, http_engine
 from app.engines.inspector_engine import extract_semantic_map
 
@@ -284,11 +289,13 @@ async def upload_and_get_links(
     started = time.perf_counter()
     context = None
     parked = False
+    tracker = None
     try:
         context, page = await browser_pool.inspect_page(
             url=url, secret_bundle=secret_bundle, base_url=base_url or url
         )
-        status, kind = await inspect_page_interruption(page)
+        tracker = attach_network_watcher(page)
+        status, kind = await inspect_page_interruption(page, tracker=tracker)
         if status == "verification_required":
             res_dict: dict[str, Any] = {
                 "success": False,
@@ -320,7 +327,7 @@ async def upload_and_get_links(
 
         for pstep in pre_steps or []:
             await _run_single_step(page, pstep)
-            status, kind = await inspect_page_interruption(page)
+            status, kind = await inspect_page_interruption(page, tracker=tracker)
             if status == "verification_required":
                 res_dict = {
                     "success": False,
@@ -400,6 +407,22 @@ async def upload_and_get_links(
         while elapsed < max_wait:
             await page.wait_for_timeout(500)
             elapsed += 500
+            status, kind = await inspect_page_interruption(page, tracker=tracker)
+            if status == "verification_required":
+                res_dict = {
+                    "success": False,
+                    "status": "verification_required",
+                    "verification_kind": kind,
+                    "latency_ms": int((time.perf_counter() - started) * 1000),
+                    "final_url": page.url,
+                    "error": f"Human verification ({kind}) required during upload.",
+                    "primary_link": None,
+                    "result_links": [],
+                }
+                if park_on_verification:
+                    parked = True
+                    res_dict["_parked"] = (context, page, [])
+                return res_dict
             after_hrefs: list[str] = await page.evaluate(
                 "() => Array.from(document.querySelectorAll('a[href]')).map(a => a.href)"
             )
@@ -431,7 +454,7 @@ async def upload_and_get_links(
     except Exception as exc:
         if context is not None:
             try:
-                status, kind = await inspect_page_interruption(page)
+                status, kind = await inspect_page_interruption(page, tracker=tracker)
                 if status == "verification_required":
                     res_dict = {
                         "success": False,
@@ -478,11 +501,13 @@ async def interact_steps(
     try:
         if resume_existing is not None:
             context, page, steps = resume_existing
+            tracker = attach_network_watcher(page)
         else:
             context, page = await browser_pool.inspect_page(
                 url=url, secret_bundle=secret_bundle, base_url=base_url or url
             )
-            status, kind = await inspect_page_interruption(page)
+            tracker = attach_network_watcher(page)
+            status, kind = await inspect_page_interruption(page, tracker=tracker)
             if status == "verification_required":
                 res_dict: dict[str, Any] = {
                     "success": False,
@@ -503,7 +528,7 @@ async def interact_steps(
                 res = await _run_single_step(page, step)
                 if res is not None:
                     extracted = res
-                status, kind = await inspect_page_interruption(page)
+                status, kind = await inspect_page_interruption(page, tracker=tracker)
                 if status == "verification_required":
                     res_dict = {
                         "success": False,
@@ -521,7 +546,7 @@ async def interact_steps(
             except HTTPException:
                 raise
             except Exception as step_err:
-                interruption, kind = await inspect_page_interruption(page)
+                interruption, kind = await inspect_page_interruption(page, tracker=tracker)
                 if interruption == "verification_required":
                     res_dict = {
                         "success": False,

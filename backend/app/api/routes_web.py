@@ -27,6 +27,7 @@ from app.db.models import (
 )
 from app.db.session import get_db
 from app.engines.browser_engine import browser_pool
+from app.engines.guard import attach_network_watcher, inspect_page_interruption
 from app.engines.http_engine import http_engine
 from app.engines.inspector_engine import extract_semantic_map
 from app.engines.verification_engine import build_verification_payload, create_verification_job
@@ -317,6 +318,11 @@ async def execute_universal_web(
                         query_overrides=payload.query,
                         body_overrides=payload.body,
                     )
+                    ver_payload = None
+                    if res.classification == "verification_required" and session_record:
+                        session_record.status = "verification_required"
+                        job = await create_verification_job(db, website.id, session_record.id, str(op["url"]))
+                        ver_payload = build_verification_payload(job)
                     return {
                         "success": res.classification == "ok",
                         "action": "auto",
@@ -324,19 +330,41 @@ async def execute_universal_web(
                         "operation": op["name"],
                         "latency_ms": res.latency_ms,
                         "data": res.json_data if res.json_data is not None else res.body_text[:4000],
-                        "verification": None,
+                        "verification": ver_payload,
                     }
 
-        # 3. Fallback: inspect page with Tier 2 Semantic DOM Map (no VLM needed)
+        # 3. Fallback: inspect page with Tier 2 Semantic DOM Map + 3-Layer Guard
         if not target_url:
             raise HTTPException(status_code=400, detail="Provide 'url' or 'website' for auto discovery.")
         context, page = await browser_pool.inspect_page(
             url=target_url, secret_bundle=bundle, base_url=website.base_url if website else target_url
         )
+        tracker = attach_network_watcher(page)
+        parked = False
         try:
+            status, kind = await inspect_page_interruption(page, tracker=tracker)
+            if status == "verification_required":
+                res_info: dict[str, Any] = {
+                    "status": "verification_required",
+                    "verification_kind": kind,
+                    "final_url": page.url,
+                }
+                if website and session_record:
+                    parked = True
+                    res_info["_parked"] = (context, page, [])
+                ver_payload = await _park_if_needed(db, res_info, website, session_record, target_url, "auto")
+                return {
+                    "success": False,
+                    "action": "auto",
+                    "engine": "semantic_inspect",
+                    "latency_ms": 0,
+                    "data": {"status": "verification_required", "verification_kind": kind, "final_url": page.url},
+                    "verification": ver_payload,
+                }
             smap = await extract_semantic_map(page)
         finally:
-            await context.close()
+            if not parked:
+                await context.close()
         return {
             "success": False,
             "action": "auto",
@@ -358,13 +386,18 @@ async def execute_universal_web(
             query_overrides=payload.query,
             body_overrides=payload.body,
         )
+        ver_payload = None
+        if res.classification == "verification_required" and session_record:
+            session_record.status = "verification_required"
+            job = await create_verification_job(db, website.id, session_record.id, str(op["url"]))
+            ver_payload = build_verification_payload(job)
         return {
             "success": res.classification == "ok",
             "action": "api",
             "engine": "http",
             "latency_ms": res.latency_ms,
             "data": res.json_data if res.json_data is not None else res.body_text[:4000],
-            "verification": None,
+            "verification": ver_payload,
         }
 
     raise HTTPException(status_code=400, detail=f"Unsupported action '{payload.action}'.")
