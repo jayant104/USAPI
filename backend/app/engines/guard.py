@@ -26,6 +26,14 @@ _LOGIN_URL_MARKERS = (
     "/oauth/authorize",
 )
 
+_IGNORED_BG_FRAME_MARKERS = (
+    "rotatecookiespage",
+    "persist_identity",
+    "checkconnection",
+    "listaccounts",
+    "passive=true",
+)
+
 _CHALLENGE_PROVIDER_URL_MARKERS = (
     "challenges.cloudflare.com",
     "cdn-cgi/challenge-platform",
@@ -290,11 +298,16 @@ async def inspect_page_interruption(
     for frame in page.frames:
         try:
             f_url = (frame.url or "").lower()
+            if any(bg in f_url for bg in _IGNORED_BG_FRAME_MARKERS):
+                continue
             if any(m in f_url for m in _CHALLENGE_PROVIDER_URL_MARKERS):
                 return "verification_required", "captcha"
-            if any(m in f_url for m in _LOGIN_URL_MARKERS):
-                return "verification_required", "login"
             if frame != page.main_frame:
+                if any(m in f_url for m in _LOGIN_URL_MARKERS):
+                    # Only treat a sub-frame login URL as a wall if it is visibly rendered with an input.
+                    has_vis = await frame.locator('input[type="password"], input[type="email"]').count() > 0
+                    if has_vis:
+                        return "verification_required", "login"
                 ftxt = await frame.evaluate("() => document.body ? document.body.innerText.slice(0, 1500) : ''")
                 f_status, f_kind = classify_interruption(ftxt, url=f_url)
                 if f_status == "verification_required":
