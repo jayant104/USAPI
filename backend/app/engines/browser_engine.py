@@ -130,7 +130,13 @@ class BrowserPool:
         async with self._lock:
             if self._browser is None or not self._browser.is_connected():
                 self._playwright = await async_playwright().start()
-                self._browser = await self._playwright.chromium.launch(headless=True)
+                launch_args = ["--disable-blink-features=AutomationControlled"]
+                try:
+                    self._browser = await self._playwright.chromium.launch(
+                        channel="chrome", headless=True, args=launch_args
+                    )
+                except Exception:
+                    self._browser = await self._playwright.chromium.launch(headless=True, args=launch_args)
             return self._browser
 
     async def open_context(
@@ -142,12 +148,19 @@ class BrowserPool:
         await self._get_sem().acquire()
         try:
             browser = await self._ensure_browser()
-            kwargs: dict[str, Any] = {"viewport": {"width": 1280, "height": 800}}
+            kwargs: dict[str, Any] = {
+                "viewport": {"width": 1280, "height": 800},
+                "user_agent": (
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+                ),
+            }
             if secret_bundle:
                 kwargs["storage_state"] = build_storage_state(secret_bundle, base_url=base_url)
                 if secret_bundle.get("user_agent"):
                     kwargs["user_agent"] = str(secret_bundle["user_agent"])
             context = await browser.new_context(**kwargs)
+            await context.add_init_script("Object.defineProperty(navigator, 'webdriver', { get: () => undefined });")
             await context.route("**/*", _ssrf_route_guard)
 
             orig_close = context.close

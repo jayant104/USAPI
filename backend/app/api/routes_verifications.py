@@ -250,25 +250,67 @@ async def verification_live_ws(websocket: WebSocket, token: str) -> None:
         context, page = await browser_pool.inspect_page(
             url=job.target_url, secret_bundle=bundle, base_url=website.base_url
         )
-    cdp = await context.new_cdp_session(page)
+    active_page = page
+    active_cdp: Any = None
 
     async def _send_snapshot() -> None:
         try:
-            raw = await page.screenshot(type="jpeg", quality=75)
+            raw = await active_page.screenshot(type="jpeg", quality=75)
             await websocket.send_json({"type": "frame", "data": base64.b64encode(raw).decode("ascii")})
         except Exception:
             pass
 
-    async def on_screencast_frame(params: dict[str, Any]) -> None:
+    async def _attach_stream(target_page: Any) -> None:
+        nonlocal active_page, active_cdp
+        if active_cdp is not None:
+            try:
+                await active_cdp.send("Page.stopScreencast")
+            except Exception:
+                pass
+            try:
+                await active_cdp.detach()
+            except Exception:
+                pass
+            active_cdp = None
+
+        active_page = target_page
         try:
-            await websocket.send_json({"type": "frame", "data": params["data"]})
-            await cdp.send("Page.screencastFrameAck", {"sessionId": params["sessionId"]})
+            await active_page.set_viewport_size({"width": 1280, "height": 800})
         except Exception:
             pass
 
-    cdp.on("Page.screencastFrame", lambda params: asyncio.create_task(on_screencast_frame(params)))
-    await cdp.send("Page.startScreencast", {"format": "jpeg", "quality": 75, "maxWidth": 1280, "maxHeight": 800})
-    await _send_snapshot()
+        new_cdp = await context.new_cdp_session(active_page)
+        active_cdp = new_cdp
+
+        async def on_screencast_frame(params: dict[str, Any]) -> None:
+            try:
+                await websocket.send_json({"type": "frame", "data": params["data"]})
+                await new_cdp.send("Page.screencastFrameAck", {"sessionId": params["sessionId"]})
+            except Exception:
+                pass
+
+        new_cdp.on("Page.screencastFrame", lambda params: asyncio.create_task(on_screencast_frame(params)))
+        await new_cdp.send("Page.startScreencast", {"format": "jpeg", "quality": 75, "maxWidth": 1280, "maxHeight": 800})
+        await _send_snapshot()
+
+    def _on_new_popup_page(new_page: Any) -> None:
+        async def _switch() -> None:
+            try:
+                await new_page.wait_for_load_state("domcontentloaded", timeout=10000)
+            except Exception:
+                pass
+            await _attach_stream(new_page)
+
+        def _on_popup_close(_: Any) -> None:
+            fallback = next((p for p in reversed(context.pages) if not p.is_closed()), page)
+            if not fallback.is_closed():
+                asyncio.create_task(_attach_stream(fallback))
+
+        new_page.on("close", _on_popup_close)
+        asyncio.create_task(_switch())
+
+    context.on("page", _on_new_popup_page)
+    await _attach_stream(page)
 
     completed_done = False
     try:
@@ -281,21 +323,21 @@ async def verification_live_ws(websocket: WebSocket, token: str) -> None:
             if action == "user_active":
                 continue
             elif action == "click":
-                await page.mouse.click(float(msg["x"]), float(msg["y"]))
+                await active_page.mouse.click(float(msg["x"]), float(msg["y"]))
                 await asyncio.sleep(0.15)
                 await _send_snapshot()
                 await asyncio.sleep(0.6)
                 await _send_snapshot()
             elif action == "wheel":
-                await page.mouse.wheel(float(msg.get("dx", 0)), float(msg.get("dy", 0)))
+                await active_page.mouse.wheel(float(msg.get("dx", 0)), float(msg.get("dy", 0)))
                 await asyncio.sleep(0.1)
                 await _send_snapshot()
             elif action == "type":
-                await page.keyboard.type(str(msg.get("text", "")))
+                await active_page.keyboard.type(str(msg.get("text", "")))
                 await asyncio.sleep(0.1)
                 await _send_snapshot()
             elif action == "key":
-                await page.keyboard.press(str(msg.get("key", "Enter")))
+                await active_page.keyboard.press(str(msg.get("key", "Enter")))
                 await asyncio.sleep(0.15)
                 await _send_snapshot()
                 await asyncio.sleep(0.6)
@@ -364,7 +406,8 @@ async def verification_live_ws(websocket: WebSocket, token: str) -> None:
         pass
     finally:
         try:
-            await cdp.send("Page.stopScreencast")
+            if active_cdp is not None:
+                await active_cdp.send("Page.stopScreencast")
         except Exception:
             pass
         if not is_parked or completed_done:
