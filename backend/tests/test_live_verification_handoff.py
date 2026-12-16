@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+import shutil
 from types import SimpleNamespace
 
 import pytest
 from httpx import ASGITransport, AsyncClient
 
+from app.core.config import DATA_DIR
 from app.engines.alarm import AlarmManager
 from app.engines.browser_engine import BrowserPool, browser_pool
 from app.engines.guard import (
@@ -18,6 +21,7 @@ from app.engines.guard import (
 from app.engines.http_engine import classify_response
 from app.engines.inspector_engine import extract_semantic_map
 from app.engines.verification_engine import broadcast_event, subscribe_events, unsubscribe_events
+from app.engines.web_engine import upload_and_get_links
 from app.main import app
 
 
@@ -159,3 +163,40 @@ def test_verification_event_broadcast() -> None:
         assert ev["token"] == "tok_ev_1234567890"
     finally:
         unsubscribe_events(q)
+
+
+@pytest.mark.asyncio
+async def test_persistent_profile_and_upload_resume(tmp_path: Path) -> None:
+    pkey = "ses_pytest_persist_check"
+    pdir = DATA_DIR / "profiles" / pkey
+    if pdir.exists():
+        shutil.rmtree(pdir, ignore_errors=True)
+
+    sample = tmp_path / "hello.txt"
+    sample.write_text("usapi upload resume test", encoding="utf-8")
+
+    context = await browser_pool.open_context(profile_key=pkey)
+    try:
+        assert pdir.exists()
+        page = context.pages[0] if context.pages else await context.new_page()
+        await page.set_content(
+            """
+            <html><body>
+              <input id="f" type="file" />
+              <button id="go" type="button" onclick="document.getElementById('out').href='https://example.com/ok/123'; document.getElementById('out').textContent='https://example.com/ok/123';">Submit</button>
+              <a id="out" href=""></a>
+            </body></html>
+            """
+        )
+        res = await upload_and_get_links(
+            url="https://example.com/upload",
+            file_path=str(sample),
+            submit_selector="#go",
+            wait_ms=1500,
+            resume_existing=(context, page),
+        )
+        assert res["success"] is True
+        assert res["primary_link"] == "https://example.com/ok/123"
+    finally:
+        await browser_pool.close()
+        shutil.rmtree(pdir, ignore_errors=True)

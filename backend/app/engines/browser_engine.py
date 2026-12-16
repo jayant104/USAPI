@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import time
 from typing import Any
 from urllib.parse import urlparse
@@ -10,7 +11,7 @@ from urllib.parse import urlparse
 from fastapi import HTTPException
 from playwright.async_api import Browser, BrowserContext, Page, Playwright, Route, async_playwright
 
-from app.core.config import get_settings
+from app.core.config import DATA_DIR, get_settings
 from app.core.ssrf import validate_outbound_url
 
 
@@ -76,6 +77,7 @@ class BrowserPool:
         self._lock = asyncio.Lock()
         self._sem: asyncio.Semaphore | None = None
         self._parked: dict[str, dict[str, Any]] = {}
+        self._active_profiles: set[str] = set()
 
     def park_page(
         self,
@@ -143,23 +145,58 @@ class BrowserPool:
         self,
         secret_bundle: dict[str, Any] | None = None,
         base_url: str | None = None,
+        profile_key: str | None = None,
     ) -> BrowserContext:
-        """Create a bounded, isolated, SSRF-guarded BrowserContext."""
+        """Create a bounded, isolated, SSRF-guarded BrowserContext (with optional persistent disk profile)."""
         await self._get_sem().acquire()
+        safe_key = re.sub(r"[^a-zA-Z0-9_-]", "", profile_key) if profile_key else ""
+        use_persistent = bool(safe_key) and safe_key not in self._active_profiles
+        acquired_profile = ""
         try:
-            browser = await self._ensure_browser()
-            kwargs: dict[str, Any] = {
-                "viewport": {"width": 1280, "height": 800},
-                "user_agent": (
-                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-                ),
-            }
-            if secret_bundle:
-                kwargs["storage_state"] = build_storage_state(secret_bundle, base_url=base_url)
-                if secret_bundle.get("user_agent"):
-                    kwargs["user_agent"] = str(secret_bundle["user_agent"])
-            context = await browser.new_context(**kwargs)
+            default_ua = (
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+            )
+            ua = str(secret_bundle["user_agent"]) if secret_bundle and secret_bundle.get("user_agent") else default_ua
+            storage_state = build_storage_state(secret_bundle, base_url=base_url) if secret_bundle else None
+
+            if use_persistent:
+                self._active_profiles.add(safe_key)
+                acquired_profile = safe_key
+                async with self._lock:
+                    if self._playwright is None:
+                        self._playwright = await async_playwright().start()
+                profile_dir = DATA_DIR / "profiles" / safe_key
+                profile_dir.mkdir(parents=True, exist_ok=True)
+                launch_args = ["--disable-blink-features=AutomationControlled"]
+                p_kwargs: dict[str, Any] = {
+                    "viewport": {"width": 1280, "height": 800},
+                    "user_agent": ua,
+                    "headless": True,
+                    "args": launch_args,
+                }
+                try:
+                    context = await self._playwright.chromium.launch_persistent_context(
+                        str(profile_dir), channel="chrome", **p_kwargs
+                    )
+                except Exception:
+                    context = await self._playwright.chromium.launch_persistent_context(str(profile_dir), **p_kwargs)
+
+                if storage_state and storage_state.get("cookies"):
+                    try:
+                        await context.add_cookies(storage_state["cookies"])
+                    except Exception:
+                        pass
+            else:
+                browser = await self._ensure_browser()
+                kwargs: dict[str, Any] = {
+                    "viewport": {"width": 1280, "height": 800},
+                    "user_agent": ua,
+                }
+                if storage_state:
+                    kwargs["storage_state"] = storage_state
+                context = await browser.new_context(**kwargs)
+
             await context.add_init_script("Object.defineProperty(navigator, 'webdriver', { get: () => undefined });")
             await context.route("**/*", _ssrf_route_guard)
 
@@ -169,11 +206,15 @@ class BrowserPool:
                 try:
                     await orig_close()
                 finally:
+                    if acquired_profile:
+                        self._active_profiles.discard(acquired_profile)
                     self._get_sem().release()
 
             context.close = _guarded_close  # type: ignore[method-assign]
             return context
         except Exception:
+            if acquired_profile:
+                self._active_profiles.discard(acquired_profile)
             self._get_sem().release()
             raise
 
@@ -183,12 +224,15 @@ class BrowserPool:
         secret_bundle: dict[str, Any] | None = None,
         base_url: str | None = None,
         wait_until: str = "domcontentloaded",
+        profile_key: str | None = None,
     ) -> tuple[BrowserContext, Page]:
         """Validate URL against SSRF, open an isolated context, and navigate to URL."""
         validate_outbound_url(url)
-        context = await self.open_context(secret_bundle=secret_bundle, base_url=base_url or url)
+        context = await self.open_context(
+            secret_bundle=secret_bundle, base_url=base_url or url, profile_key=profile_key
+        )
         try:
-            page = await context.new_page()
+            page = context.pages[0] if context.pages else await context.new_page()
             await page.goto(url, wait_until=wait_until, timeout=25000)
             return context, page
         except Exception:

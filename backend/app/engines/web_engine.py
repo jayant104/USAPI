@@ -280,8 +280,10 @@ async def upload_and_get_links(
     pre_steps: list[dict[str, Any]] | None = None,
     file_chooser_trigger: str | None = None,
     park_on_verification: bool = False,
+    profile_key: str | None = None,
+    resume_existing: tuple[Any, Any] | None = None,
 ) -> dict[str, Any]:
-    """Upload a local file (supports pre_steps, file_chooser, smart wait-until-enabled) and return clean links."""
+    """Upload a local file (supports pre_steps, file_chooser, resume_existing) and return clean links."""
     local_file = Path(file_path)
     if not local_file.exists():
         raise FileNotFoundError(f"File not found: {file_path}")
@@ -291,26 +293,30 @@ async def upload_and_get_links(
     parked = False
     tracker = None
     try:
-        context, page = await browser_pool.inspect_page(
-            url=url, secret_bundle=secret_bundle, base_url=base_url or url
-        )
-        tracker = attach_network_watcher(page)
-        status, kind = await inspect_page_interruption(page, tracker=tracker)
-        if status == "verification_required":
-            res_dict: dict[str, Any] = {
-                "success": False,
-                "status": "verification_required",
-                "verification_kind": kind,
-                "latency_ms": int((time.perf_counter() - started) * 1000),
-                "final_url": page.url,
-                "error": f"Human verification ({kind}) required before upload.",
-                "primary_link": None,
-                "result_links": [],
-            }
-            if park_on_verification:
-                parked = True
-                res_dict["_parked"] = (context, page, [])
-            return res_dict
+        if resume_existing is not None:
+            context, page = resume_existing
+            tracker = attach_network_watcher(page)
+        else:
+            context, page = await browser_pool.inspect_page(
+                url=url, secret_bundle=secret_bundle, base_url=base_url or url, profile_key=profile_key
+            )
+            tracker = attach_network_watcher(page)
+            status, kind = await inspect_page_interruption(page, tracker=tracker)
+            if status == "verification_required":
+                res_dict: dict[str, Any] = {
+                    "success": False,
+                    "status": "verification_required",
+                    "verification_kind": kind,
+                    "latency_ms": int((time.perf_counter() - started) * 1000),
+                    "final_url": page.url,
+                    "error": f"Human verification ({kind}) required before upload.",
+                    "primary_link": None,
+                    "result_links": [],
+                }
+                if park_on_verification:
+                    parked = True
+                    res_dict["_parked"] = (context, page, [])
+                return res_dict
         network_links: list[str] = []
 
         async def _on_response(resp: Any) -> None:
@@ -491,6 +497,7 @@ async def interact_steps(
     base_url: str | None = None,
     park_on_verification: bool = False,
     resume_existing: tuple[Any, Any, list[dict[str, Any]]] | None = None,
+    profile_key: str | None = None,
 ) -> dict[str, Any]:
     """Execute multi-step browser actions with Self-Healing Guard (popups, CAPTCHA/OTP/Login, replan)."""
     started = time.perf_counter()
@@ -504,7 +511,7 @@ async def interact_steps(
             tracker = attach_network_watcher(page)
         else:
             context, page = await browser_pool.inspect_page(
-                url=url, secret_bundle=secret_bundle, base_url=base_url or url
+                url=url, secret_bundle=secret_bundle, base_url=base_url or url, profile_key=profile_key
             )
             tracker = attach_network_watcher(page)
             status, kind = await inspect_page_interruption(page, tracker=tracker)

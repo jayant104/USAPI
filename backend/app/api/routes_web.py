@@ -49,6 +49,7 @@ async def _park_if_needed(
     session_record: SessionRecord | None,
     target_url: str,
     action_name: str,
+    extra_resume_state: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     """Create a VerificationJob and park the live browser page when human verification is needed."""
     parked_tuple = res.pop("_parked", None)
@@ -71,16 +72,19 @@ async def _park_if_needed(
     )
     if parked_tuple:
         ctx, pg, remaining_steps = parked_tuple
+        rstate: dict[str, Any] = {
+            "action": action_name,
+            "url": res.get("final_url") or target_url,
+            "remaining_steps": remaining_steps,
+        }
+        if extra_resume_state:
+            rstate.update(extra_resume_state)
         browser_pool.park_page(
             job.token,
             ctx,
             pg,
             ttl_seconds=300,
-            resume_state={
-                "action": action_name,
-                "url": res.get("final_url") or target_url,
-                "remaining_steps": remaining_steps,
-            },
+            resume_state=rstate,
         )
     return build_verification_payload(job)
 
@@ -230,10 +234,28 @@ async def execute_universal_web(
                 pre_steps=payload.pre_steps,
                 file_chooser_trigger=payload.file_chooser_trigger,
                 park_on_verification=bool(website and session_record),
+                profile_key=session_record.id if session_record else None,
             )
         except FileNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc))
-        ver_payload = await _park_if_needed(db, up, website, session_record, target_url, "upload")
+        ver_payload = await _park_if_needed(
+            db,
+            up,
+            website,
+            session_record,
+            target_url,
+            "upload",
+            extra_resume_state={
+                "upload_params": {
+                    "file_path": payload.file_path,
+                    "target_selector": payload.target,
+                    "submit_selector": payload.submit_selector,
+                    "wait_ms": payload.wait_ms,
+                    "pre_steps": payload.pre_steps,
+                    "file_chooser_trigger": payload.file_chooser_trigger,
+                }
+            },
+        )
         return {
             "success": up["success"],
             "action": "upload",
@@ -252,6 +274,7 @@ async def execute_universal_web(
             secret_bundle=bundle,
             base_url=website.base_url if website else target_url,
             park_on_verification=bool(website and session_record),
+            profile_key=session_record.id if session_record else None,
         )
         ver_payload = await _park_if_needed(db, inter, website, session_record, target_url, "interact")
         if inter["success"] and payload.save_skill and payload.goal and website:
@@ -280,6 +303,7 @@ async def execute_universal_web(
                     secret_bundle=bundle,
                     base_url=website.base_url,
                     park_on_verification=bool(session_record),
+                    profile_key=session_record.id if session_record else None,
                 )
                 if inter["success"]:
                     skill.success_count += 1
@@ -337,7 +361,10 @@ async def execute_universal_web(
         if not target_url:
             raise HTTPException(status_code=400, detail="Provide 'url' or 'website' for auto discovery.")
         context, page = await browser_pool.inspect_page(
-            url=target_url, secret_bundle=bundle, base_url=website.base_url if website else target_url
+            url=target_url,
+            secret_bundle=bundle,
+            base_url=website.base_url if website else target_url,
+            profile_key=session_record.id if session_record else None,
         )
         tracker = attach_network_watcher(page)
         parked = False

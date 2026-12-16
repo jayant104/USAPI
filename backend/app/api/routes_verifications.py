@@ -38,7 +38,7 @@ from app.engines.verification_engine import (
     subscribe_events,
     unsubscribe_events,
 )
-from app.engines.web_engine import interact_steps
+from app.engines.web_engine import interact_steps, upload_and_get_links
 
 router = APIRouter(tags=["verification-center"])
 
@@ -248,7 +248,10 @@ async def verification_live_ws(websocket: WebSocket, token: str) -> None:
         page = parked_entry["page"]
     else:
         context, page = await browser_pool.inspect_page(
-            url=job.target_url, secret_bundle=bundle, base_url=website.base_url
+            url=job.target_url,
+            secret_bundle=bundle,
+            base_url=website.base_url,
+            profile_key=session_record.id,
         )
     active_page = page
     active_cdp: Any = None
@@ -382,11 +385,20 @@ async def verification_live_ws(websocket: WebSocket, token: str) -> None:
                 resumed = False
                 if is_parked:
                     popped = browser_pool.pop_parked(token)
-                    remaining_steps = (popped or {}).get("resume_state", {}).get("remaining_steps") or []
-                    if remaining_steps:
+                    rstate = (popped or {}).get("resume_state", {})
+                    remaining_steps = rstate.get("remaining_steps") or []
+                    if rstate.get("action") == "upload" and rstate.get("upload_params"):
+                        resumed = True
+                        resume_result = await upload_and_get_links(
+                            url=active_page.url,
+                            resume_existing=(context, page),
+                            **rstate["upload_params"],
+                        )
+                        resume_result.pop("_parked", None)
+                    elif remaining_steps:
                         resumed = True
                         resume_result = await interact_steps(
-                            url=page.url,
+                            url=active_page.url,
                             steps=remaining_steps,
                             resume_existing=(context, page, remaining_steps),
                         )
