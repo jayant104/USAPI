@@ -16,7 +16,12 @@ Header: `Authorization: Bearer usapi_live_...` (or `X-API-Key: usapi_live_...`)
   - `upload`: `{"action":"upload","website":"slug","file_path":"C:/file.png"}` (returns clean generated `primary_link` & `result_links`)
   - `download`: `{"action":"download","url":"https://.../file.pdf"}`
   - `api`: `{"action":"api","website":"slug","operation":"op_name","body":{...}}`
+  - `auto`: `{"action":"auto","website":"slug","goal":"..."}` (SiteSkill -> XHR API -> Semantic Map)
 - `POST /mcp` — JSON-RPC 2.0 MCP server (`initialize`, `tools/list`, `tools/call`) exposing `usapi_web` + per-site tools.
+
+## Human-in-the-Loop Verification
+- Any action returning `"status": "verification_required"` parks the live browser page and triggers the Chrome Extension floating popup + alert chime.
+- `GET /verify/{token}` streams the interactive `1280x800` browser (auto-switching to popup tabs). Clicking **Done** saves updated credentials & persistent profile and resumes `interact` or `upload`.
 
 ## Core Management Endpoints
 - `GET /health` — Service health check
