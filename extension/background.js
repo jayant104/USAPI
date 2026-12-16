@@ -205,3 +205,142 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   })();
   return true;
 });
+
+// --- Live Verification Auto-Popup (Floating Single Window, Zero Reload) ---
+let verifyWs = null;
+let activePopupWindowId = null;
+let activePopupToken = null;
+let reconnectTimer = null;
+
+async function getUsapiBaseUrl() {
+  try {
+    const data = await chrome.storage.local.get(["usapiUrl"]);
+    const raw = (data && data.usapiUrl) ? String(data.usapiUrl).trim() : "";
+    return (raw || "http://localhost:8000").replace(/\/+$/, "");
+  } catch {
+    return "http://localhost:8000";
+  }
+}
+
+async function openOrFocusVerifyPopup(token) {
+  if (!token) return;
+  const baseUrl = await getUsapiBaseUrl();
+  const verifyUrl = `${baseUrl}/verify/${token}`;
+
+  if (activePopupWindowId !== null) {
+    try {
+      const win = await chrome.windows.get(activePopupWindowId, { populate: true });
+      if (win) {
+        if (activePopupToken !== token && win.tabs && win.tabs[0]?.id) {
+          await chrome.tabs.update(win.tabs[0].id, { url: verifyUrl });
+        }
+        activePopupToken = token;
+        await chrome.windows.update(activePopupWindowId, { focused: true });
+        return;
+      }
+    } catch {
+      activePopupWindowId = null;
+      activePopupToken = null;
+    }
+  }
+
+  try {
+    const win = await chrome.windows.create({
+      url: verifyUrl,
+      type: "popup",
+      width: 1320,
+      height: 920,
+      focused: true,
+    });
+    activePopupWindowId = win?.id ?? null;
+    activePopupToken = token;
+  } catch {
+    // Ignore window creation errors if browser has no active display
+  }
+}
+
+async function closeVerifyPopupIfMatches(token) {
+  if (activePopupWindowId === null) return;
+  if (token && activePopupToken && token !== activePopupToken) return;
+  const winId = activePopupWindowId;
+  activePopupWindowId = null;
+  activePopupToken = null;
+  try {
+    await chrome.windows.remove(winId);
+  } catch {
+    // Already closed by user
+  }
+}
+
+async function ensureVerifyEventSocket() {
+  if (verifyWs && (verifyWs.readyState === WebSocket.OPEN || verifyWs.readyState === WebSocket.CONNECTING)) {
+    return;
+  }
+  const baseUrl = await getUsapiBaseUrl();
+  const wsUrl = baseUrl.replace(/^http:/i, "ws:").replace(/^https:/i, "wss:") + "/v1/verifications/events";
+  try {
+    const ws = new WebSocket(wsUrl);
+    verifyWs = ws;
+
+    ws.onmessage = (ev) => {
+      try {
+        const msg = JSON.parse(ev.data);
+        if (msg.type === "verification_required" && msg.token) {
+          openOrFocusVerifyPopup(msg.token);
+        } else if (msg.type === "verification_completed") {
+          closeVerifyPopupIfMatches(msg.token);
+        }
+      } catch {
+        // ignore malformed frames
+      }
+    };
+
+    ws.onclose = () => {
+      if (verifyWs === ws) verifyWs = null;
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+      reconnectTimer = setTimeout(ensureVerifyEventSocket, 3000);
+    };
+
+    ws.onerror = () => {
+      try {
+        ws.close();
+      } catch {
+        // ignore
+      }
+    };
+  } catch {
+    // Retry on next alarm tick
+  }
+}
+
+chrome.windows.onRemoved.addListener((windowId) => {
+  if (windowId === activePopupWindowId) {
+    activePopupWindowId = null;
+    activePopupToken = null;
+  }
+});
+
+chrome.alarms.create("usapi-verify-keepalive", { periodInMinutes: 0.4 });
+chrome.alarms.onAlarm.addListener((alarm) => {
+  if (alarm.name === "usapi-verify-keepalive") {
+    ensureVerifyEventSocket();
+  }
+});
+
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === "local" && changes.usapiUrl) {
+    if (verifyWs) {
+      try {
+        verifyWs.close();
+      } catch {
+        // ignore
+      }
+      verifyWs = null;
+    }
+    ensureVerifyEventSocket();
+  }
+});
+
+chrome.runtime.onInstalled.addListener(() => ensureVerifyEventSocket());
+chrome.runtime.onStartup.addListener(() => ensureVerifyEventSocket());
+ensureVerifyEventSocket();
