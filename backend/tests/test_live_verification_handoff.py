@@ -18,7 +18,7 @@ from app.engines.guard import (
     classify_interruption,
     inspect_page_interruption,
 )
-from app.engines.http_engine import classify_response
+from app.engines.http_engine import FastHttpEngine, classify_response
 from app.engines.inspector_engine import extract_semantic_map
 from app.engines.verification_engine import broadcast_event, subscribe_events, unsubscribe_events
 from app.engines.web_engine import upload_and_get_links
@@ -200,3 +200,13 @@ async def test_persistent_profile_and_upload_resume(tmp_path: Path) -> None:
     finally:
         await browser_pool.close()
         shutil.rmtree(pdir, ignore_errors=True)
+
+
+@pytest.mark.asyncio
+async def test_http_engine_reuses_pooled_session_per_loop() -> None:
+    eng = FastHttpEngine()
+    s1 = eng._get_session()
+    s2 = eng._get_session()
+    assert s1 is s2
+    await eng.close()
+    assert len(eng._sessions) == 0

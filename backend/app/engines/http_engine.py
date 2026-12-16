@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import time
 from dataclasses import dataclass
 from typing import Any
@@ -97,10 +98,19 @@ def classify_response(
 
 
 class FastHttpEngine:
-    """Executes fast async HTTP requests with isolated per-request sessions and SSRF/cookie guards."""
+    """Executes fast async HTTP requests with pooled TCP/TLS connections and strict cookie isolation."""
 
     def __init__(self, impersonate: str = "chrome") -> None:
         self._impersonate = impersonate
+        self._sessions: dict[int, AsyncSession] = {}
+
+    def _get_session(self) -> AsyncSession:
+        loop_id = id(asyncio.get_running_loop())
+        sess = self._sessions.get(loop_id)
+        if sess is None:
+            sess = AsyncSession(impersonate=self._impersonate, max_clients=32)
+            self._sessions[loop_id] = sess
+        return sess
 
     async def execute(
         self,
@@ -113,7 +123,7 @@ class FastHttpEngine:
         data_body: dict[str, Any] | None = None,
         timeout_seconds: float = 15.0,
     ) -> HttpExecutionResult:
-        """Send an HTTP request with SSRF validation, isolated cookie jar, and safe redirects."""
+        """Send an HTTP request with SSRF validation, isolated per-request cookies, and pooled connections."""
         current_url = validate_outbound_url(url)
         current_method = method.upper()
         merged_headers: dict[str, str] = {}
@@ -130,28 +140,38 @@ class FastHttpEngine:
         raw_cookies = secret_bundle.get("cookies") if secret_bundle and isinstance(secret_bundle.get("cookies"), list) else []
 
         started = time.perf_counter()
-        async with AsyncSession(impersonate=self._impersonate) as session:
-            response = None
-            for hop in range(_MAX_REDIRECTS + 1):
-                req_cookies = filter_cookies_for_url(raw_cookies, current_url)
-                response = await session.request(
-                    method=current_method,
-                    url=current_url,
-                    headers=merged_headers,
-                    cookies=req_cookies,
-                    params=params if hop == 0 else None,
-                    json=json_body if hop == 0 else None,
-                    data=data_body if hop == 0 else None,
-                    timeout=timeout_seconds,
-                    allow_redirects=False,
-                )
-                if response.status_code in (301, 302, 303, 307, 308) and response.headers.get("location"):
-                    next_url = urljoin(current_url, response.headers["location"])
-                    current_url = validate_outbound_url(next_url)
-                    if response.status_code == 303 or (response.status_code in (301, 302) and current_method == "POST"):
-                        current_method = "GET"
-                    continue
-                break
+        session = self._get_session()
+        response = None
+        for hop in range(_MAX_REDIRECTS + 1):
+            req_cookies = filter_cookies_for_url(raw_cookies, current_url)
+            hop_headers = dict(merged_headers)
+            if req_cookies:
+                hop_headers["Cookie"] = "; ".join(f"{k}={v}" for k, v in req_cookies.items())
+            try:
+                session.cookies.clear()
+            except Exception:
+                pass
+            response = await session.request(
+                method=current_method,
+                url=current_url,
+                headers=hop_headers,
+                params=params if hop == 0 else None,
+                json=json_body if hop == 0 else None,
+                data=data_body if hop == 0 else None,
+                timeout=timeout_seconds,
+                allow_redirects=False,
+            )
+            try:
+                session.cookies.clear()
+            except Exception:
+                pass
+            if response.status_code in (301, 302, 303, 307, 308) and response.headers.get("location"):
+                next_url = urljoin(current_url, response.headers["location"])
+                current_url = validate_outbound_url(next_url)
+                if response.status_code == 303 or (response.status_code in (301, 302) and current_method == "POST"):
+                    current_method = "GET"
+                continue
+            break
 
         latency_ms = int((time.perf_counter() - started) * 1000)
         assert response is not None
@@ -178,7 +198,12 @@ class FastHttpEngine:
         )
 
     async def close(self) -> None:
-        return None
+        for sess in list(self._sessions.values()):
+            try:
+                await sess.close()
+            except Exception:
+                pass
+        self._sessions.clear()
 
 
 http_engine = FastHttpEngine()
