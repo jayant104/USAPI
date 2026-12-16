@@ -28,11 +28,15 @@ from app.db.models import (
     utcnow,
 )
 from app.db.session import AsyncSessionLocal, get_db
+from app.engines.alarm import alarm_manager
 from app.engines.browser_engine import browser_pool
 from app.engines.verification_engine import (
+    broadcast_event,
     build_verification_payload,
     create_verification_job,
     is_job_expired,
+    subscribe_events,
+    unsubscribe_events,
 )
 from app.engines.web_engine import interact_steps
 
@@ -146,12 +150,54 @@ async def complete_verification(
 
     job.status = "completed"
     await db.commit()
+    alarm_manager.stop(job.token)
+    broadcast_event({"type": "verification_completed", "id": job.id, "token": job.token})
     return {
         "success": True,
         "status": "session_restored",
         "verification_id": job.id,
         "resumable": True,
     }
+
+
+@router.websocket("/v1/verifications/events")
+async def verification_events_ws(websocket: WebSocket) -> None:
+    """Global WebSocket stream pushing pending verification popups without page reload."""
+    await websocket.accept()
+    queue = subscribe_events()
+    try:
+        async with AsyncSessionLocal() as db:
+            pending_jobs = (
+                await db.execute(
+                    select(VerificationJob)
+                    .where(VerificationJob.status == "pending")
+                    .order_by(VerificationJob.created_at.desc())
+                    .limit(5)
+                )
+            ).scalars().all()
+            for pjob in pending_jobs:
+                if not is_job_expired(pjob):
+                    await websocket.send_json(
+                        {
+                            "type": "verification_required",
+                            "id": pjob.id,
+                            "token": pjob.token,
+                            "verification_url": f"/verify/{pjob.token}",
+                            "verification_type": pjob.verification_type,
+                            "target_url": pjob.target_url,
+                        }
+                    )
+
+        while True:
+            try:
+                ev = await asyncio.wait_for(queue.get(), timeout=25.0)
+                await websocket.send_json(ev)
+            except asyncio.TimeoutError:
+                await websocket.send_json({"type": "ping"})
+    except WebSocketDisconnect:
+        pass
+    finally:
+        unsubscribe_events(queue)
 
 
 @router.websocket("/v1/verifications/ws/{token}")
@@ -229,7 +275,12 @@ async def verification_live_ws(websocket: WebSocket, token: str) -> None:
         while True:
             msg = await websocket.receive_json()
             action = msg.get("action")
-            if action == "click":
+            # Stop repeating verification alarm as soon as the user interacts in any way
+            if action in ("user_active", "click", "wheel", "type", "key", "refresh", "complete"):
+                alarm_manager.stop(token)
+            if action == "user_active":
+                continue
+            elif action == "click":
                 await page.mouse.click(float(msg["x"]), float(msg["y"]))
                 await asyncio.sleep(0.15)
                 await _send_snapshot()
@@ -303,6 +354,7 @@ async def verification_live_ws(websocket: WebSocket, token: str) -> None:
                         "resume_result": resume_result,
                     }
                 )
+                broadcast_event({"type": "verification_completed", "id": job.id, "token": token})
                 break
     except WebSocketDisconnect:
         pass
@@ -368,6 +420,13 @@ async def verification_page(token: str) -> str:
       statusEl.textContent = 'Connected — click screen below to interact, then click Done';
       canvas.focus();
     }};
+    function notifyUserActive() {{
+      if (ws.readyState === WebSocket.OPEN) {{
+        ws.send(JSON.stringify({{ action: 'user_active' }}));
+      }}
+    }}
+    window.addEventListener('pointerdown', notifyUserActive, {{ once: true }});
+    window.addEventListener('keydown', notifyUserActive, {{ once: true }});
     ws.onmessage = (ev) => {{
       const msg = JSON.parse(ev.data);
       if (msg.type === 'frame') {{

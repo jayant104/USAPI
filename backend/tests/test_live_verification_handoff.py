@@ -7,8 +7,10 @@ from types import SimpleNamespace
 import pytest
 from httpx import ASGITransport, AsyncClient
 
+from app.engines.alarm import AlarmManager
 from app.engines.browser_engine import BrowserPool
 from app.engines.guard import classify_interruption
+from app.engines.verification_engine import broadcast_event, subscribe_events, unsubscribe_events
 from app.main import app
 
 
@@ -65,3 +67,27 @@ async def test_verify_page_contains_interactive_controls_and_bottom_done() -> No
     assert "action: 'click'" in html
     assert "Done — Save &amp; Continue Backend" in html
     assert 'id="quick-text"' in html
+    assert "user_active" in html
+
+
+def test_alarm_manager_starts_and_stops_on_interaction(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    monkeypatch.setenv("USAPI_ALARM_ENABLED", "true")
+    monkeypatch.setattr("app.engines.alarm._play_chime_once", lambda: None)
+
+    mgr = AlarmManager()
+    mgr.start("tok_alarm_1234567890", interval_seconds=0.05, max_duration_seconds=2.0)
+    assert mgr.is_active("tok_alarm_1234567890") is True
+    mgr.stop("tok_alarm_1234567890")
+    assert mgr.is_active("tok_alarm_1234567890") is False
+
+
+def test_verification_event_broadcast() -> None:
+    q = subscribe_events()
+    try:
+        broadcast_event({"type": "verification_required", "token": "tok_ev_1234567890"})
+        ev = q.get_nowait()
+        assert ev["type"] == "verification_required"
+        assert ev["token"] == "tok_ev_1234567890"
+    finally:
+        unsubscribe_events(q)
