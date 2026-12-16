@@ -284,6 +284,8 @@ async def verification_live_ws(websocket: WebSocket, token: str) -> None:
                 await page.mouse.click(float(msg["x"]), float(msg["y"]))
                 await asyncio.sleep(0.15)
                 await _send_snapshot()
+                await asyncio.sleep(0.6)
+                await _send_snapshot()
             elif action == "wheel":
                 await page.mouse.wheel(float(msg.get("dx", 0)), float(msg.get("dy", 0)))
                 await asyncio.sleep(0.1)
@@ -295,6 +297,8 @@ async def verification_live_ws(websocket: WebSocket, token: str) -> None:
             elif action == "key":
                 await page.keyboard.press(str(msg.get("key", "Enter")))
                 await asyncio.sleep(0.15)
+                await _send_snapshot()
+                await asyncio.sleep(0.6)
                 await _send_snapshot()
             elif action == "refresh":
                 await _send_snapshot()

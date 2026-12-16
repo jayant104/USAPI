@@ -127,7 +127,10 @@ async def _load_site_context(
         await db.execute(
             select(SessionRecord, EncryptedCredential)
             .join(EncryptedCredential, EncryptedCredential.session_id == SessionRecord.id)
-            .where(SessionRecord.website_id == website.id, SessionRecord.status == "active")
+            .where(
+                SessionRecord.website_id == website.id,
+                SessionRecord.status.in_(["active", "verification_required"]),
+            )
             .order_by(SessionRecord.created_at.desc())
         )
     ).first()
