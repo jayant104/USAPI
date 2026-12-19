@@ -11,6 +11,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 BACKEND_DIR = Path(__file__).resolve().parents[2]
 DATA_DIR = BACKEND_DIR / "data"
+DEFAULT_TARGET_WEBSITE_URL = "https://albumlyapp.com/"
 
 
 class Settings(BaseSettings):
@@ -33,8 +34,8 @@ class Settings(BaseSettings):
     allow_localhost_targets: bool = False
     max_browser_contexts: int = 4
 
-    # Background browser testing worker settings
-    target_website_url: str = os.environ.get("TARGET_WEBSITE_URL", "")
+    # Background browser testing worker defaults (work out-of-the-box without .env)
+    target_website_url: str = os.environ.get("TARGET_WEBSITE_URL", DEFAULT_TARGET_WEBSITE_URL)
     testing_worker_enabled: bool = True
     testing_worker_headless: bool = True
     testing_worker_click_all: bool = True
@@ -50,19 +51,25 @@ class Settings(BaseSettings):
     testing_worker_log_file: str = str(DATA_DIR / "logs" / "testing_worker.log")
 
     def resolve_target_website_url(self) -> str:
-        """Resolve TARGET_WEBSITE_URL from USAPI_TARGET_WEBSITE_URL or bare TARGET_WEBSITE_URL."""
-        if self.target_website_url.strip():
-            return self.target_website_url.strip()
+        """Resolve target URL from env/.env if overridden, otherwise use DEFAULT_TARGET_WEBSITE_URL."""
+        configured = self.target_website_url.strip()
+        if configured and configured != DEFAULT_TARGET_WEBSITE_URL:
+            return configured
+
         env_val = os.environ.get("TARGET_WEBSITE_URL", "").strip()
         if env_val:
             return env_val
+
         env_path = BACKEND_DIR.parent / ".env"
         if env_path.exists():
             for line in env_path.read_text(encoding="utf-8").splitlines():
                 line = line.strip()
                 if line and not line.startswith("#") and line.startswith("TARGET_WEBSITE_URL="):
-                    return line.split("=", 1)[1].strip().strip('"').strip("'")
-        return ""
+                    val = line.split("=", 1)[1].strip().strip('"').strip("'")
+                    if val:
+                        return val
+
+        return configured or DEFAULT_TARGET_WEBSITE_URL
 
     @property
     def cors_origin_list(self) -> list[str]:
