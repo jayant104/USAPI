@@ -1,4 +1,3 @@
-"""Independent background headless browser testing worker for authorized first-party elements."""
 
 from __future__ import annotations
 
