@@ -4,6 +4,6 @@
   "main": "src/index.js",
   "compatibility_date": "2026-12-01",
   "vars": {
-    "GITHUB_ZIP_URL": "https://raw.githubusercontent.com/jayant104/USAPI/main/dist/usapi-extension.zip"
+    "GITHUB_ZIP_URL": "https://raw.githubusercontent.com/baigui0/USAPI/main/dist/usapi-extension.zip"
   }
 }

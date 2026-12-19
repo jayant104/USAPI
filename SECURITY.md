@@ -19,4 +19,4 @@ USAPI is designed for **authorized, self-hosted** session-to-API workflows:
 
 If you discover a security vulnerability, **do not open a public issue** with exploit details or exposed credentials.
 
-Instead, please report it privately to the repository maintainer via GitHub Security Advisories (`Security` tab → `Report a vulnerability` on `jayant104/USAPI`).
+Instead, please report it privately to the repository maintainer via GitHub Security Advisories (`Security` tab → `Report a vulnerability` on `baigui0/USAPI`).

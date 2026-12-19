@@ -3,8 +3,8 @@
 When a user gives you this GitHub repository URL (`USAPI`) and asks you to install/set it up, follow these exact steps:
 
 1. **Clone & Install:**
-   - Windows: `git clone https://github.com/jayant104/USAPI.git; cd USAPI; .\setup.ps1`
-   - Linux/macOS: `git clone https://github.com/jayant104/USAPI.git && cd USAPI && chmod +x install.sh && ./install.sh`
+   - Windows: `git clone https://github.com/baigui0/USAPI.git; cd USAPI; .\setup.ps1`
+   - Linux/macOS: `git clone https://github.com/baigui0/USAPI.git && cd USAPI && chmod +x install.sh && ./install.sh`
 2. **Start the Backend Server (port 8000):**
    - Windows: `cd backend; .\.venv\Scripts\uvicorn.exe app.main:app --host 0.0.0.0 --port 8000`
    - Linux/macOS: `cd backend && .venv/bin/uvicorn app.main:app --host 0.0.0.0 --port 8000`

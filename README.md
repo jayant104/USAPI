@@ -36,7 +36,7 @@ You only need **one local server (`http://localhost:8000`)** and the **Chrome Ex
 
 ### Option A: Let Your AI Agent Install It (Fastest)
 Paste this repo link into any AI Agent (Antigravity, Claude, Cursor, Windsurf, etc.) and say:
-> *"Clone `https://github.com/jayant104/USAPI`, install dependencies, start USAPI on `http://localhost:8000`, and give me the `extension/` folder path."*
+> *"Clone `https://github.com/baigui0/USAPI`, install dependencies, start USAPI on `http://localhost:8000`, and give me the `extension/` folder path."*
 
 ### Option B: Manual Setup
 
@@ -44,13 +44,13 @@ Paste this repo link into any AI Agent (Antigravity, Claude, Cursor, Windsurf, e
 
 **Windows (PowerShell):**
 ```powershell
-git clone https://github.com/jayant104/USAPI.git
+git clone https://github.com/baigui0/USAPI.git
 cd USAPI
 .\setup.ps1
 ```
 Or run manually without the script:
 ```powershell
-git clone https://github.com/jayant104/USAPI.git
+git clone https://github.com/baigui0/USAPI.git
 cd USAPI\backend
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
@@ -61,13 +61,13 @@ uvicorn app.main:app --host 0.0.0.0 --port 8000
 
 **macOS / Linux:**
 ```bash
-git clone https://github.com/jayant104/USAPI.git
+git clone https://github.com/baigui0/USAPI.git
 cd USAPI
 chmod +x install.sh && ./install.sh
 ```
 Or run manually:
 ```bash
-git clone https://github.com/jayant104/USAPI.git
+git clone https://github.com/baigui0/USAPI.git
 cd USAPI/backend
 python3 -m venv .venv
 source .venv/bin/activate
@@ -78,7 +78,7 @@ uvicorn app.main:app --host 0.0.0.0 --port 8000
 
 **Docker:**
 ```bash
-git clone https://github.com/jayant104/USAPI.git
+git clone https://github.com/baigui0/USAPI.git
 cd USAPI
 docker compose up --build
 ```
@@ -90,7 +90,7 @@ curl http://localhost:8000/health
 ```
 
 #### 2. Install the Chrome Extension (Once)
-* **Direct Download:** [Download `usapi-extension.zip`](https://github.com/jayant104/USAPI/raw/main/dist/usapi-extension.zip) and unzip it *(or use the `extension/` folder inside your cloned repo)*.
+* **Direct Download:** [Download `usapi-extension.zip`](https://github.com/baigui0/USAPI/raw/main/dist/usapi-extension.zip) and unzip it *(or use the `extension/` folder inside your cloned repo)*.
 1. Open **`chrome://extensions`** in Chrome or Edge.
 2. Enable **Developer mode** (top-right toggle).
 3. Click **Load unpacked** and select the unzipped folder (or `USAPI/extension`).

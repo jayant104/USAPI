@@ -6,7 +6,7 @@ Thank you for your interest in contributing to **USAPI (Universal Session-to-API
 
 1. Fork the repository and clone your fork:
    ```bash
-   git clone https://github.com/jayant104/USAPI.git
+   git clone https://github.com/baigui0/USAPI.git
    cd USAPI/backend
    python -m venv .venv
    # Activate venv and install:
