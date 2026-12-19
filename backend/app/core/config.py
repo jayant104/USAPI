@@ -32,12 +32,20 @@ class Settings(BaseSettings):
     cors_origins: str = "http://localhost:3000,http://127.0.0.1:3000"
     allow_localhost_targets: bool = False
     max_browser_contexts: int = 4
+
+    # Background browser testing worker settings
     target_website_url: str = os.environ.get("TARGET_WEBSITE_URL", "")
     testing_worker_enabled: bool = True
-    testing_worker_cycle_ms: int = 2000
-    testing_worker_reload_every_cycle: bool = False
+    testing_worker_headless: bool = True
+    testing_worker_click_all: bool = True
+    testing_worker_cycle_ms: int = 1500
+    testing_worker_click_delay_ms: int = 400
+    testing_worker_reload_delay_ms: int = 500
+    testing_worker_reload_every_cycle: bool = True
+    testing_worker_max_items: int = 50
     testing_worker_selectors: str = (
-        "[data-usapi-test],button[data-test],a[data-test],.usapi-test-banner,.usapi-test-btn"
+        'button,[role="button"],a[href],input[type="button"],input[type="submit"],'
+        '[onclick],.btn,[data-usapi-test]'
     )
     testing_worker_log_file: str = str(DATA_DIR / "logs" / "testing_worker.log")
 
