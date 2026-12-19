@@ -21,6 +21,7 @@ from app.core.security import ensure_bootstrap_admin_key
 from app.db.session import AsyncSessionLocal, init_db
 from app.engines.browser_engine import browser_pool
 from app.engines.http_engine import http_engine
+from app.engines.testing_worker import testing_worker
 
 
 @asynccontextmanager
@@ -28,7 +29,9 @@ async def lifespan(_: FastAPI):
     await init_db()
     async with AsyncSessionLocal() as db:
         await ensure_bootstrap_admin_key(db)
+    await testing_worker.start()
     yield
+    await testing_worker.stop()
     await http_engine.close()
     await browser_pool.close()
 

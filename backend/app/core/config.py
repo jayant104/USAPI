@@ -32,6 +32,29 @@ class Settings(BaseSettings):
     cors_origins: str = "http://localhost:3000,http://127.0.0.1:3000"
     allow_localhost_targets: bool = False
     max_browser_contexts: int = 4
+    target_website_url: str = os.environ.get("TARGET_WEBSITE_URL", "")
+    testing_worker_enabled: bool = True
+    testing_worker_cycle_ms: int = 2000
+    testing_worker_reload_every_cycle: bool = False
+    testing_worker_selectors: str = (
+        "[data-usapi-test],button[data-test],a[data-test],.usapi-test-banner,.usapi-test-btn"
+    )
+    testing_worker_log_file: str = str(DATA_DIR / "logs" / "testing_worker.log")
+
+    def resolve_target_website_url(self) -> str:
+        """Resolve TARGET_WEBSITE_URL from USAPI_TARGET_WEBSITE_URL or bare TARGET_WEBSITE_URL."""
+        if self.target_website_url.strip():
+            return self.target_website_url.strip()
+        env_val = os.environ.get("TARGET_WEBSITE_URL", "").strip()
+        if env_val:
+            return env_val
+        env_path = BACKEND_DIR.parent / ".env"
+        if env_path.exists():
+            for line in env_path.read_text(encoding="utf-8").splitlines():
+                line = line.strip()
+                if line and not line.startswith("#") and line.startswith("TARGET_WEBSITE_URL="):
+                    return line.split("=", 1)[1].strip().strip('"').strip("'")
+        return ""
 
     @property
     def cors_origin_list(self) -> list[str]:
